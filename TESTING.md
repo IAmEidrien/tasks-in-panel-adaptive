@@ -273,7 +273,8 @@ LICENSING.md.
 
 Shell consumers can call `watchDisplayedWindows(callback)` on the enabled
 extension instance. Each snapshot lists the exact primary activation targets
-after filtering and grouping. Panel mapping and viewport clipping do not
+after filtering and grouping. Focused-only buttons open an application menu
+and therefore report no direct window target. Panel mapping and clipping do not
 change membership. The first delivery is synchronous. Call the returned
 unsubscribe function on teardown and discard snapshots on extension state
 changes. The native probe checks initial delivery, copy isolation and grouping.

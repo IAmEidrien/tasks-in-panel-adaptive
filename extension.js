@@ -382,7 +382,12 @@ const TaskBar = GObject.registerClass({
         }
         this.metrics = this.displayed.map(t => this.measure.measure(t, this.options));
         this.queueLayout();
-        if (changed) this.emit('displayed-windows-changed');
+        // Focused-only buttons open an app menu instead of activating a
+        // window. That action can change even when membership stays fixed.
+        if (changed || this.menuOnly !== this.options.focusedOnly) {
+            this.menuOnly = this.options.focusedOnly;
+            this.emit('displayed-windows-changed');
+        }
     }
 
     capacity() {
@@ -580,7 +585,7 @@ export default class TasksInPanelAdaptive extends Extension {
     watchDisplayedWindows(callback) {
         const bar = this._bar;
         if (!bar || bar.dead) return null;
-        const publish = () => callback(bar.displayed
+        const publish = () => callback(bar.menuOnly ? [] : bar.displayed
             .filter(task => !task.dead && !task.closing && task.visible && task.reactive)
             .map(task => task.window));
         publish();

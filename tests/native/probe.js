@@ -174,6 +174,10 @@ export default class Probe extends Extension {
         let reported;
         const unwatch = ext.watchDisplayedWindows(windows => { reported = windows; });
         check(reported.length === shown().length, 'task membership is published immediately');
+        s.set_boolean('show-focused-window', true); await wait(250);
+        check(reported.length === 0, 'app menu buttons are not window activation targets');
+        s.set_boolean('show-focused-window', false); await wait(250);
+        check(reported.length === shown().length, 'primary activation targets return');
         reported.length = 0;
         check(bar.members.size === shown().length, 'consumer cannot change task membership');
         s.set_boolean('group-windows',true);s.set_string('hover-action','preview');await wait(200);
