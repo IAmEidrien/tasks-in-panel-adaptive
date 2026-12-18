@@ -268,3 +268,12 @@ GSETTINGS_BACKEND=memory GTK_A11Y=none GDK_SCALE=2 dbus-run-session -- \
 README feature descriptions, settings, release numbering and promotion controls
 are unchanged. The original fallback assets are MIT-licensed as recorded in
 LICENSING.md.
+
+## Displayed task integration
+
+Shell consumers can call `watchDisplayedWindows(callback)` on the enabled
+extension instance. Each snapshot lists the exact primary activation targets
+after filtering and grouping. Panel mapping and viewport clipping do not
+change membership. The first delivery is synchronous. Call the returned
+unsubscribe function on teardown and discard snapshots on extension state
+changes. The native probe checks initial delivery, copy isolation and grouping.

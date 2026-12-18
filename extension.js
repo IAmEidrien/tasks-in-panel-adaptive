@@ -198,7 +198,9 @@ const Task = GObject.registerClass(class Task extends St.Button {
     }
 });
 
-const TaskBar = GObject.registerClass(class TaskBar extends PanelMenu.Button {
+const TaskBar = GObject.registerClass({
+    Signals: {'displayed-windows-changed': {}},
+}, class TaskBar extends PanelMenu.Button {
     _init(settings) {
         super._init(0.0, 'Tasks in Panel Adaptive', true);
         // This is a container, not a menu source. A registered dummy menu
@@ -366,7 +368,8 @@ const TaskBar = GObject.registerClass(class TaskBar extends PanelMenu.Button {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const titles = ambiguousIcons(shown.map(w => ({id: w, icon: this.identities.get(appFor(w)?.icon, scale)})));
         const members = new Set(shown);
-        if (!this.members || members.size !== this.members.size || shown.some(w => !this.members.has(w))) this.revealPending = true;
+        const changed = !this.members || members.size !== this.members.size || shown.some(w => !this.members.has(w));
+        if (changed) this.revealPending = true;
         this.members = members;
         this.displayed = shown.map(w => this.tasks.get(w));
         for (const [w, task] of this.tasks) {
@@ -379,6 +382,7 @@ const TaskBar = GObject.registerClass(class TaskBar extends PanelMenu.Button {
         }
         this.metrics = this.displayed.map(t => this.measure.measure(t, this.options));
         this.queueLayout();
+        if (changed) this.emit('displayed-windows-changed');
     }
 
     capacity() {
@@ -570,6 +574,23 @@ export default class TasksInPanelAdaptive extends Extension {
         migrate(this.settings, this);
         this._bar = new TaskBar(this.settings);
     }
+
+    // One primary activation target per displayed button, even when the
+    // panel is temporarily unmapped. Never expose mutable task bar state.
+    watchDisplayedWindows(callback) {
+        const bar = this._bar;
+        if (!bar || bar.dead) return null;
+        const publish = () => callback(bar.displayed
+            .filter(task => !task.dead && !task.closing && task.visible && task.reactive)
+            .map(task => task.window));
+        publish();
+        let id = bar.connect('displayed-windows-changed', publish);
+        return () => {
+            if (id && !bar.dead) bar.disconnect(id);
+            id = 0;
+        };
+    }
+
     disable() {
         this._bar?.destroy();
         this._bar = null;

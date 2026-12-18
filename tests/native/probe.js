@@ -171,8 +171,16 @@ export default class Probe extends Extension {
         keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Escape,Clutter.KeyState.PRESSED);await wait(50);keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Escape,Clutter.KeyState.RELEASED);await wait(100);
         Main.popModal(escapeGrab);await wait(150);
         check(!bar.preview.visible&&global.display.focus_window===beforeEscape,'Escape from panel navigation dismisses preview');
+        let reported;
+        const unwatch = ext.watchDisplayedWindows(windows => { reported = windows; });
+        check(reported.length === shown().length, 'task membership is published immediately');
+        reported.length = 0;
+        check(bar.members.size === shown().length, 'consumer cannot change task membership');
         s.set_boolean('group-windows',true);s.set_string('hover-action','preview');await wait(200);
         check(shown().length===2&&shown().every(t=>!t.titleLabel.visible),'grouping uses compact representatives');
+        check(reported.length === 2 && shown().every(t => reported.includes(t.window)), 'only grouped activation targets are published');
+        unwatch();
+        unwatch();
         const grouped=shown().find(t=>t.app.get_id().includes('TestA'));move(800,500);await wait(200);await hover(grouped);
         check(bar.preview.cards.get_n_children()===2,'group preview includes both matching windows');
         check(grouped.get_transformed_size()[0]>=44*scale,'icon-only tasks have a comfortable target');
