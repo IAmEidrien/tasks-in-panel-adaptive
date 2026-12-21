@@ -1,6 +1,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Clutter from 'gi://Clutter';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -8,6 +9,64 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 const root = GLib.getenv('REVIEW_ROOT'), uuid='tasks-in-panel-adaptive@eidrien.local';
 const wait = ms => new Promise(resolve => GLib.timeout_add(0, ms, () => {resolve(); return false;}));
+
+async function checkTaskMenu({b, s, hover, rightClick, key, check}) {
+    await hover(b);
+    const windowMenus=Main.wm._windowMenuManager;
+    const originalMenu=windowMenus.showWindowMenuForWindow;
+    let windowMenuRequest;
+    windowMenus.showWindowMenuForWindow=function(window,type,rect) {
+        windowMenuRequest={window,type,rect};
+        return originalMenu.call(this,window,type,rect);
+    };
+    check(!s.get_boolean('application-menu-on-right-click'),'task window menu is the default');
+    b.window.minimize();await wait(250);
+    const focusBeforeMenu=global.display.focus_window;
+    await rightClick();
+    const [bx,by]=b.get_transformed_position(),[bw,bh]=b.get_transformed_size();
+    check(windowMenuRequest?.window===b.window&&windowMenuRequest.type===Meta.WindowMenuType.WM&&
+        windowMenuRequest.rect.x===Math.round(bx)&&windowMenuRequest.rect.y===Math.round(by)&&
+        windowMenuRequest.rect.width===Math.round(bw)&&windowMenuRequest.rect.height===Math.round(bh)&&
+        windowMenus._manager.activeMenu?.isOpen&&!b.menu.isOpen,
+    'secondary click opens the native window menu at the task button');
+    check(b.window.minimized&&global.display.focus_window===focusBeforeMenu,
+        'minimized target and desktop focus are preserved when opening the menu');
+    await key(Clutter.KEY_Escape);
+    check(!windowMenus._manager.activeMenu,'Escape dismisses the window menu');
+    Main.overview.show();await wait(850);
+    await hover(b);await rightClick();
+    check(Main.overview.visible&&windowMenus._manager.activeMenu?.isOpen&&windowMenuRequest.window===b.window&&
+        b.window.minimized,'Overview opens the menu for the same minimized task');
+    await key(Clutter.KEY_Escape);
+    Main.overview.hide();await wait(450);
+    windowMenuRequest=null;
+    const menuGrab=Main.pushModal(b,{actionMode:Shell.ActionMode.POPUP});
+    b.grab_key_focus();await wait(100);await key(Clutter.KEY_Down);
+    check(windowMenuRequest?.window===b.window&&windowMenus._manager.activeMenu?.isOpen,
+        'Down opens the same native window menu');
+    await key(Clutter.KEY_Escape);
+    Main.popModal(menuGrab);
+    Main.activateWindow(b.window);await wait(250);
+    s.set_boolean('application-menu-on-right-click',true);await wait(150);
+    windowMenuRequest=null;
+    await hover(b);await rightClick();
+    check(b.menu.isOpen&&!windowMenuRequest,'right-click preference restores the application menu');
+    b.menu.close();await wait(250);
+    const appMenuGrab=Main.pushModal(b,{actionMode:Shell.ActionMode.POPUP});
+    b.grab_key_focus();await wait(100);await key(Clutter.KEY_Down);
+    check(b.menu.isOpen&&!windowMenuRequest,'Down honors the application-menu preference');
+    b.menu.close();Main.popModal(appMenuGrab);
+    s.set_boolean('application-menu-on-right-click',false);
+    s.set_boolean('group-windows',true);await wait(250);
+    const representative=b.bar.displayed.find(task=>task.app!==b.app);
+    await hover(representative);await rightClick();
+    check(windowMenuRequest?.window===representative.window&&windowMenus._manager.activeMenu?.isOpen,
+        'Grouped secondary click targets the representative window');
+    await key(Clutter.KEY_Escape);
+    s.set_boolean('group-windows',false);await wait(250);
+    windowMenus.showWindowMenuForWindow=originalMenu;
+}
+
 export default class Probe extends Extension {
     enable() {GLib.timeout_add(0, 2000, () => {this.run().catch(e => GLib.file_set_contents(`${root}/result.json`, JSON.stringify({error: String(e), stack: e.stack}))); return false;});}
     disable() {}
@@ -73,6 +132,43 @@ export default class Probe extends Extension {
             GLib.file_set_contents(`${root}/result.json`,JSON.stringify({pass:true,shell:Config.PACKAGE_VERSION,scale,suite:'crowding',checks}));
             return;
         }
+        const backend=Clutter.get_default_backend?.()??global.stage.get_context().get_backend();
+        const pointer=backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const move=(x,y)=>pointer.notify_absolute_motion(GLib.get_monotonic_time(),x,y);
+        const hover=async actor=>{const [x,y]=actor.get_transformed_position(),[w,h]=actor.get_transformed_size();move(x+w/2,y+h/2);await wait(600);};
+        const click=async()=>{pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_PRIMARY,Clutter.ButtonState.PRESSED);await wait(50);pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_PRIMARY,Clutter.ButtonState.RELEASED);await wait(200);};
+        const keyboard=backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        const rightClick=async()=>{pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.PRESSED);await wait(50);pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.RELEASED);await wait(200);};
+        const key=async symbol=>{keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.PRESSED);await wait(50);keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.RELEASED);await wait(200);};
+        if (GLib.getenv('TEST_SUITE') === 'window-menu') {
+            const task = shown().find(t => t.window.title === 'TIP B1');
+            s.set_string('hover-action','none');await wait(150);
+            await checkTaskMenu({b:task, s, hover, rightClick, key, check});
+            task.window.minimize();await wait(250);await hover(task);await click();
+            check(global.display.focus_window===task.window&&!task.window.minimized,
+                'primary click restores the minimized task window');
+            await hover(task);await rightClick();
+            const manager=Main.wm._windowMenuManager._manager;
+            check(manager.activeMenu?.isOpen,'native menu is open before disable');
+            Main.extensionManager.disableExtension(uuid);await wait(300);
+            check(!manager.activeMenu,'disabling TIP-A closes the native menu it opened');
+            Main.extensionManager.enableExtension(uuid);await wait(350);
+            const rebuilt=Main.extensionManager.lookup(uuid).stateObj._bar;
+            const rebuiltTask=rebuilt.tasks.get(task.window);
+            check(rebuiltTask?.mapped,'re-enable restores the task button');
+            await hover(rebuiltTask);
+            pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_MIDDLE,Clutter.ButtonState.PRESSED);
+            await wait(50);
+            pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_MIDDLE,Clutter.ButtonState.RELEASED);
+            await wait(400);
+            check(!rebuilt.tasks.has(task.window)&&rebuilt.tasks.size===2,
+                'middle click closes only the represented window after re-enable');
+            Main.extensionManager.disableExtension(uuid);
+            GLib.file_set_contents(`${root}/result.json`,JSON.stringify({
+                pass:true,shell:Config.PACKAGE_VERSION,monitors:Main.layoutManager.monitors.length,
+                suite:'window-menu',checks}));
+            return;
+        }
         s.set_int('button-width',120);
         s.set_boolean('container-fill-space',true);await wait(300);
         const region=actor=>actor.get_allocation_box();
@@ -123,11 +219,6 @@ export default class Probe extends Extension {
         check(bar.metrics.find(m=>m.id===a1).natural<bar.metrics.find(m=>m.id===a2).natural,'unlimited candidates preserve distinct natural title widths before crowding');
         check(bar.tasks.get(a1.window)===a1,'settings retain task actors');
         check(bar.overviewOrder.size>0||inCreationOrder(),'settings preserve creation-order fallback when no overview exists');
-        const backend=Clutter.get_default_backend?.()??global.stage.get_context().get_backend();
-        const pointer=backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        const move=(x,y)=>pointer.notify_absolute_motion(GLib.get_monotonic_time(),x,y);
-        const hover=async actor=>{const [x,y]=actor.get_transformed_position(),[w,h]=actor.get_transformed_size();move(x+w/2,y+h/2);await wait(600);};
-        const click=async()=>{pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_PRIMARY,Clutter.ButtonState.PRESSED);await wait(50);pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_PRIMARY,Clutter.ButtonState.RELEASED);await wait(200);};
         Main.activateWindow(b.window);await wait(300);
         const focusBeforeHover=global.display.focus_window;
         move(800,500);await wait(250);Main.overview.hide();await wait(500);await hover(a1);
@@ -157,9 +248,11 @@ export default class Probe extends Extension {
         check(global.display.sort_windows_by_stacking([...bar.tasks.keys()]).at(-1)===b.window&&global.display.focus_window===beforeRaise,'Raise changes stacking without focus');
         move(700,450);await wait(250);check(global.display.sort_windows_by_stacking([...bar.tasks.keys()]).at(-1)===beforeRaise,'Raise restores previous stacking');
         s.set_string('hover-action','none');await wait(100);await hover(b);
-        pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.PRESSED);await wait(50);pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.RELEASED);await wait(200);
-        check(b.menu.isOpen,'real secondary click opens native application menu');b.menu.close();await wait(250);
-        const keyboard=backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        s.set_boolean('application-menu-on-right-click',true);
+        await rightClick();
+        check(b.menu.isOpen,'real secondary click opens the application menu when selected');
+        b.menu.close();await wait(250);
+        s.set_boolean('application-menu-on-right-click',false);
         Main.activateWindow(a1.window);await wait(150);
         const keyGrab=Main.pushModal(b,{actionMode:Shell.ActionMode.POPUP});
         b.grab_key_focus();await wait(100);keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_space,Clutter.KeyState.PRESSED);await wait(60);keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_space,Clutter.KeyState.RELEASED);await wait(250);

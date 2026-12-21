@@ -76,6 +76,8 @@ export default class Preferences extends ExtensionPreferences {
         toggle(visibility, 'group-windows', 'Group by application', 'Show one representative task. Previews include the matching filtered windows.');
         toggle(visibility, 'show-focused-window', 'Show focused window only', 'Primary click opens its application menu.');
         const taskInteraction = group(tasks, 'Interaction');
+        toggle(taskInteraction, 'application-menu-on-right-click', 'Open application menu on right-click',
+            'Use the application menu for right-click and Down. The default opens the window menu.');
         toggle(taskInteraction, 'middle-click-close', 'Close window on middle-click',
             'Close the represented window instead of opening another application window.');
         const hover = group(tasks, 'Hover');

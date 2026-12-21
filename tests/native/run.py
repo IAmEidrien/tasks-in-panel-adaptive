@@ -10,7 +10,7 @@ import subprocess
 import time
 
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument('--suite', choices=['interactions', 'crowding'], default='interactions')
+p.add_argument('--suite', choices=['interactions', 'crowding', 'window-menu'], default='interactions')
 p.add_argument('--timeout', type=int, default=240)
 p.add_argument('--scale', choices=['1','2'], default='1')
 p.add_argument('--version', choices=['46', '47', '48', '49', '50', '51'], default='46')

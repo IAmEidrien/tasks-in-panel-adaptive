@@ -121,6 +121,10 @@ const Task = GObject.registerClass(class Task extends St.Button {
             this.activate(Clutter.BUTTON_PRIMARY);
             return Clutter.EVENT_STOP;
         }
+        if (symbol === Clutter.KEY_Down && !this.bar.options.applicationMenuOnRightClick) {
+            this.activate(Clutter.BUTTON_SECONDARY);
+            return Clutter.EVENT_STOP;
+        }
         if (symbol !== Clutter.KEY_Escape) return Clutter.EVENT_PROPAGATE;
         this.menu?.close();
         this.cancelHover();
@@ -132,7 +136,9 @@ const Task = GObject.registerClass(class Task extends St.Button {
         if (this.dead || this.closing) return;
         this.cancelHover();
         this.bar.preview.close();
-        if (button === Clutter.BUTTON_SECONDARY ||
+        if (button === Clutter.BUTTON_SECONDARY && !this.bar.options.applicationMenuOnRightClick) {
+            this.openWindowMenu();
+        } else if (button === Clutter.BUTTON_SECONDARY ||
             (button === Clutter.BUTTON_PRIMARY && this.bar.options.focusedOnly)) {
             this.menu.toggle();
         } else if (button === Clutter.BUTTON_MIDDLE) {
@@ -145,6 +151,25 @@ const Task = GObject.registerClass(class Task extends St.Button {
         } else if (button === Clutter.BUTTON_PRIMARY) {
             if (this.window.appears_focused && !Main.overview.visible && this.window.can_minimize()) this.window.minimize();
             else Main.activateWindow(this.window);
+        }
+    }
+
+    openWindowMenu() {
+        this.menu.close();
+        const manager = Main.wm._windowMenuManager;
+        const previous = manager._manager?.activeMenu;
+        const [x, y] = this.get_transformed_position();
+        const [width, height] = this.get_transformed_size();
+        manager.showWindowMenuForWindow(this.window, Meta.WindowMenuType.WM, {
+            x: Math.round(x), y: Math.round(y),
+            width: Math.round(width), height: Math.round(height),
+        });
+        // Shell owns the popup. Keep only the menu opened by this task so
+        // teardown can close it without touching menus from other sources.
+        const menu = manager._manager?.activeMenu;
+        if (menu && menu !== previous) {
+            this.windowMenu = menu;
+            menu.connect('destroy', () => { this.windowMenu = null; });
         }
     }
 
@@ -163,7 +188,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
         if (this.dead || this.closing) return;
         this.box.opacity = this.hover || this.window.appears_focused || this.has_key_focus() ? 255 : 160;
         if (!this.hover) { this.bar.preview.requestClose(); return; }
-        if (this.dead || Main.overview.visible || Main.sessionMode.isLocked || this.menu.isOpen) return;
+        if (this.dead || Main.overview.visible || Main.sessionMode.isLocked || this.menu.isOpen || this.windowMenu) return;
         const action = this.bar.options.hover;
         if (action === 'none') return;
         const delay = this.bar.preview.visible ? Math.min(100, this.bar.options.delay) : this.bar.options.delay;
@@ -189,6 +214,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
         this.app?.disconnectObject(this);
         this.titleMetrics = this.titleMetricsKey = null;
         if (this.bar.preview.source === this) this.bar.preview.close();
+        this.windowMenu?.close();
         this.menu.close(Number(Config.PACKAGE_VERSION.split('.')[0]) >= 51 ? {animate: false} : 0);
         Main.panel.menuManager.removeMenu(this.menu);
         this.menu.destroy();
@@ -293,6 +319,7 @@ const TaskBar = GObject.registerClass({
             title: s.get_boolean('show-window-title'), app: s.get_boolean('show-window-app'),
             workspaceOnly: s.get_boolean('show-active-workspace'), monitorOnly: s.get_boolean('show-panel-monitor-only'),
             focusedOnly: s.get_boolean('show-focused-window'), group: s.get_boolean('group-windows'),
+            applicationMenuOnRightClick: s.get_boolean('application-menu-on-right-click'),
             monochrome: s.get_boolean('desaturate-icon'), maxWidth: s.get_int('button-width'),
             middleClickClose: s.get_boolean('middle-click-close'), animate: s.get_boolean('animate-on-close'), hover: s.get_string('hover-action'), delay: s.get_int('hover-delay'),
             previewHeight: s.get_int('preview-height'), threshold: s.get_int('minimum-title-characters'),
@@ -589,10 +616,15 @@ export default class TasksInPanelAdaptive extends Extension {
             .filter(task => !task.dead && !task.closing && task.visible && task.reactive)
             .map(task => task.window));
         publish();
-        let id = bar.connect('displayed-windows-changed', publish);
+        let changedId = bar.connect('displayed-windows-changed', publish);
+        let destroyId = bar.connect('destroy', () => {
+            changedId = destroyId = 0;
+        });
         return () => {
-            if (id && !bar.dead) bar.disconnect(id);
-            id = 0;
+            if (!changedId) return;
+            bar.disconnect(changedId);
+            bar.disconnect(destroyId);
+            changedId = destroyId = 0;
         };
     }
 

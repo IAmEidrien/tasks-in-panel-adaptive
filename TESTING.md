@@ -211,7 +211,7 @@ contextual visibility. The threshold hides in manual mode with window titles off
 Reproduce the new suite alongside the existing one:
 
 ```sh
-python3 tests/native/run.py --version 46 --suite interactions --output /tmp/tip-interactions
+python3 tests/native/run.py --version 46 --suite window-menu --output /tmp/tip-window-menu-46
 python3 tests/native/run.py --version 46 --suite crowding --output /tmp/tip-crowding
 python3 tests/native/run.py --version 46 --suite crowding --scale 2 --output /tmp/tip-crowding-2x
 python3 tests/native/run.py --version 51 --suite crowding --multi-monitor --output /tmp/tip-crowding-51
@@ -278,3 +278,29 @@ and therefore report no direct window target. Panel mapping and clipping do not
 change membership. The first delivery is synchronous. Call the returned
 unsubscribe function on teardown and discard snapshots on extension state
 changes. The native probe checks initial delivery, copy isolation and grouping.
+
+## Task window menu
+
+Secondary click and Down use GNOME's window-menu manager for the task's
+represented window. The anchor is the task button's transformed rectangle.
+The Tasks → Interaction preference **Open application menu on right-click**
+restores the application menu for both inputs. Compile the schemas after
+updating a Git-managed installation.
+
+```sh
+python3 tests/native/run.py --version 46 --suite interactions --output /tmp/tip-interactions
+python3 tests/native/run.py --version 50 --suite window-menu --multi-monitor --output /tmp/tip-window-menu
+```
+
+The menu probe uses real pointer and keyboard events to check the exact
+`Meta.Window`, menu type and anchor, including minimized and grouped tasks.
+It checks Overview, the preference, primary and middle clicks, and menu
+cleanup on disable. The D2D-A launcher integration probe also runs TIP-A
+with Desktop Cube Adaptive, Window Wheel Bridge and Fly-Pie and checks the
+replacement's window target.
+
+The window-menu suite passed 22 checks on GNOME Shell 46.0 in nested Wayland
+and 50.1 in headless Wayland with two virtual monitors. The GTK preferences
+probe passed 19 checks on each image, including the new setting's default and
+binding. The broader interaction suite's existing layout assertions varied
+between disposable sessions.

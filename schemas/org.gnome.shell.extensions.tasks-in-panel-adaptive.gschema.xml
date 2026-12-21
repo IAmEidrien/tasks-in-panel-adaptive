@@ -59,6 +59,10 @@
       <default>true</default>
       <summary>Animate on close</summary>
     </key>
+    <key name="application-menu-on-right-click" type="b">
+      <default>false</default>
+      <summary>Use the application menu for right-click and Down</summary>
+    </key>
     <key name="middle-click-close" type="b">
       <default>true</default>
       <summary>Close the represented window on task middle-click</summary>

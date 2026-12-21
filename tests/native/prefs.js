@@ -20,6 +20,9 @@ app.connect('activate',()=>{try{
  const window=new Adw.PreferencesWindow({application:app});p.fillPreferencesWindow(window);window.present();
  const s=p.getSettings(),controls=walk(window);const row=title=>controls.find(w=>w.get_title?.()===title);
  check(s.get_boolean('dynamic-task-display')&&s.get_boolean('show-panel-monitor-only'),'adaptive defaults');
+ const appMenu=row('Open application menu on right-click');
+ check(appMenu&&!appMenu.active&&!s.get_boolean('application-menu-on-right-click'),'window menu defaults in Tasks interaction');
+ appMenu.active=true;check(s.get_boolean('application-menu-on-right-click'),'application menu preference is bound');
  check(!s.get_boolean('show-window-title')&&s.get_string('container-position')==='center'&&s.get_string('hover-action')==='none','explicit task preferences migrated');
  check(s.get_int('preview-height')===160&&!row('Preview height').visible,'preview height default and hidden for None');
  check(row('Adaptive task display')&&!row('Dynamic task display'),'adaptive terminology');
