@@ -69,7 +69,7 @@ async function main({github, context, core}) {
         try {
             pr = (await github.rest.pulls.create({...args, base, head:'testing',
                 title:`Promote testing to ${base}`,
-                body:'Promotes the persistent `testing` branch after 72 quiet hours and passing CI.\n\nPromotion requires 7 days without a new testing push and successful validation. The `do-not-merge` label pauses promotion. Early promotion uses a merge commit; the persistent testing branch is retained. See `TESTING-WORKFLOW.md`.'})).data;
+                body:'Promotes the persistent `testing` branch after seven quiet days and passing CI.\n\nPromotion requires 7 days without a new testing push and successful validation. The `do-not-merge` label pauses promotion. Early promotion uses a merge commit; the persistent testing branch is retained. See `TESTING-WORKFLOW.md`.'})).data;
         } catch (error) {
             if (error.status !== 422) throw error;
             prs = await github.paginate(github.rest.pulls.list, {...args,state:'open',base,head:`${owner}:testing`,per_page:100});
