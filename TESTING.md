@@ -304,3 +304,27 @@ and 50.1 in headless Wayland with two virtual monitors. The GTK preferences
 probe passed 19 checks on each image, including the new setting's default and
 binding. The broader interaction suite's existing layout assertions varied
 between disposable sessions.
+
+### Panel menu switching
+
+Task application menus join GNOME's panel menu manager only while **Open
+application menu on right-click** is enabled. Changing the preference updates
+existing tasks immediately. Turning it off closes any active task application
+menu in the panel manager. In focused-only mode, primary click can still open
+the application menu with its own popup manager for grab and dismissal handling.
+
+The `window-menu` suite uses virtual pointer input to move between the calendar
+and tasks in both directions. It checks both preference states, switching the
+preference while a menu is open, focused-only primary click and Escape, and
+menu registration across task creation, removal and extension re-enable.
+
+The original calendar-to-task hover bypass was reproduced on GNOME Shell 46.0
+in nested Wayland and 50.1 in headless Wayland with two virtual monitors. After
+the fix, the `window-menu` suite passed 42 checks on each. One GNOME 50.1 run
+failed the existing Overview window-menu assertion before a repeat passed.
+The broader `interactions` suite passed 90 checks on 46.0 and 92 on 50.1.
+
+A supplemental probe with Window Wheel Bridge (`6c00704`) and Fly-Pie v32 on
+46.0 and v33 on 50.1 checked that right-click and Down open the wheel for the
+represented window. It also verified the application-menu preference and the
+fallback to the native window menu when Fly-Pie is disabled.

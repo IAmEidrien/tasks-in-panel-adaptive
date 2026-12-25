@@ -13,6 +13,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import {PopupMenuManager} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {AppMenu} from 'resource:///org/gnome/shell/ui/appMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {migrate} from './settings.js';
@@ -55,7 +56,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
         this.menu = new AppMenu(this);
         this.menu.actor.hide();
         Main.uiGroup.add_child(this.menu.actor);
-        Main.panel.menuManager.addMenu(this.menu);
+        this.syncMenuManager();
         this.connect('clicked', (_button, button) => this.activate(button || Clutter.BUTTON_PRIMARY));
         this.connect('notify::hover', () => this.onHover());
         this.connect('key-focus-in', () => { this.bar.keyboardReveal = this; this.bar.revealPending = true; this.bar.queueReveal(); });
@@ -69,6 +70,21 @@ const Task = GObject.registerClass(class Task extends St.Button {
             'workspace-changed', () => this.bar.queueRefresh(),
             'position-changed', () => this.bar.queueRefresh(),
             'unmanaging', () => this.bar.removeWindow(window), this);
+    }
+
+    syncMenuManager() {
+        this.setMenuManager(this.bar.options.applicationMenuOnRightClick ? Main.panel.menuManager : null);
+    }
+
+    setMenuManager(manager) {
+        if (manager === this.menuManager) return;
+        if (this.menuManager) {
+            // Close first so Shell clears its active menu and releases the grab.
+            this.menu.close(Number(Config.PACKAGE_VERSION.split('.')[0]) >= 51 ? {animate: false} : 0);
+            this.menuManager.removeMenu(this.menu);
+        }
+        this.menuManager = manager;
+        manager?.addMenu(this.menu);
     }
 
     render(showTitles, suppressed = false) {
@@ -140,6 +156,9 @@ const Task = GObject.registerClass(class Task extends St.Button {
             this.openWindowMenu();
         } else if (button === Clutter.BUTTON_SECONDARY ||
             (button === Clutter.BUTTON_PRIMARY && this.bar.options.focusedOnly)) {
+            // A standalone manager gives explicit focused-only opens native
+            // dismissal and keyboard handling without panel menu switching.
+            if (!this.menuManager) this.setMenuManager(new PopupMenuManager(this));
             this.menu.toggle();
         } else if (button === Clutter.BUTTON_MIDDLE) {
             if (this.bar.options.middleClickClose) {
@@ -215,8 +234,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
         this.titleMetrics = this.titleMetricsKey = null;
         if (this.bar.preview.source === this) this.bar.preview.close();
         this.windowMenu?.close();
-        this.menu.close(Number(Config.PACKAGE_VERSION.split('.')[0]) >= 51 ? {animate: false} : 0);
-        Main.panel.menuManager.removeMenu(this.menu);
+        this.setMenuManager(null);
         this.menu.destroy();
         this.menu = null;
         this.remove_all_transitions();
@@ -281,7 +299,12 @@ const TaskBar = GObject.registerClass({
             'hiding', () => this.captureOverviewOrder(), this);
         this.sessionSignal = Main.sessionMode.connect('updated', () => this.stopHover());
         this.settingsSignal = settings.connect('changed', () => {
-            this.stopHover(); this.readSettings(); this.queueRefresh();
+            const applicationMenuOnRightClick = this.options.applicationMenuOnRightClick;
+            this.stopHover(); this.readSettings();
+            if (applicationMenuOnRightClick !== this.options.applicationMenuOnRightClick) {
+                for (const task of this.tasks.values()) task.syncMenuManager();
+            }
+            this.queueRefresh();
         });
         this.themeContext = St.ThemeContext.get_for_stage(global.stage);
         this.themeContext.connectObject('changed', () => { this.identities.clear(); this.measure.invalidate(); this.revealPending = true; this.queueRefresh(); }, this);
@@ -516,6 +539,7 @@ const TaskBar = GObject.registerClass({
         this.tasks.delete(window);
         task.closing = true;
         task.cancelHover();
+        task.setMenuManager(null);
         if (this.options.animate && this.mapped) task.ease({opacity: 0, duration: 150, onComplete: () => task.destroy()});
         else task.destroy();
         this.queueRefresh();

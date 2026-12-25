@@ -67,6 +67,59 @@ async function checkTaskMenu({b, s, hover, rightClick, key, check}) {
     windowMenus.showWindowMenuForWindow=originalMenu;
 }
 
+async function checkPanelMenuSwitching({task, s, hover, click, key, check}) {
+    const dateMenu = Main.panel.statusArea.dateMenu;
+    const hoverFromDateMenu = async () => {
+        await hover(dateMenu);
+        await click();
+        check(dateMenu.menu.isOpen, 'calendar opens from the panel');
+        await hover(task);
+    };
+
+    await hoverFromDateMenu();
+    check(dateMenu.menu.isOpen && !task.menu.isOpen,
+        'disabled application menus do not open when hovering from the calendar');
+    await key(Clutter.KEY_Escape);
+
+    s.set_boolean('application-menu-on-right-click', true);
+    await hoverFromDateMenu();
+    check(task.menu.isOpen && !dateMenu.menu.isOpen,
+        'enabling application menus immediately restores native hover switching');
+    await hover(dateMenu);
+    check(dateMenu.menu.isOpen && !task.menu.isOpen,
+        'hovering back from a task switches to the calendar');
+    await hover(task);
+    check(task.menu.isOpen, 'the task menu is open before disabling the preference');
+    s.set_boolean('application-menu-on-right-click', false);
+    check(!task.menu.isOpen && !Main.panel.menuManager.activeMenu,
+        'disabling the preference closes the active application menu and releases its grab');
+
+    Main.activateWindow(task.window);
+    s.set_boolean('show-focused-window', true);
+    await wait(250);
+    check(task.bar.displayed.length === 1 && task.bar.displayed[0] === task,
+        'focused-only mode keeps the focused task');
+    await hoverFromDateMenu();
+    check(dateMenu.menu.isOpen && !task.menu.isOpen,
+        'focused-only mode does not make a disabled application menu eligible for hover switching');
+    await key(Clutter.KEY_Escape);
+    await hover(task);
+    await click();
+    check(task.menu.isOpen && !Main.panel.menuManager.activeMenu,
+        'focused-only primary click opens the application menu outside the panel manager');
+    await hover(dateMenu);
+    check(task.menu.isOpen && !dateMenu.menu.isOpen,
+        'the explicit focused-only application menu does not initiate panel hover switching');
+    await key(Clutter.KEY_Escape);
+    check(!task.menu.isOpen, 'Escape dismisses the explicit focused-only application menu');
+    await hover(dateMenu);
+    await click();
+    check(dateMenu.menu.isOpen, 'the calendar can reopen after dismissing the focused-only menu');
+    await key(Clutter.KEY_Escape);
+    s.set_boolean('show-focused-window', false);
+    await wait(250);
+}
+
 export default class Probe extends Extension {
     enable() {GLib.timeout_add(0, 2000, () => {this.run().catch(e => GLib.file_set_contents(`${root}/result.json`, JSON.stringify({error: String(e), stack: e.stack}))); return false;});}
     disable() {}
@@ -142,7 +195,12 @@ export default class Probe extends Extension {
         const key=async symbol=>{keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.PRESSED);await wait(50);keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.RELEASED);await wait(200);};
         if (GLib.getenv('TEST_SUITE') === 'window-menu') {
             const task = shown().find(t => t.window.title === 'TIP B1');
+            const panelMenus = Main.panel.menuManager;
+            const taskMenus = () => [...bar.tasks.values()].map(t => t.menu);
+            check(taskMenus().every(menu => !panelMenus._menus.includes(menu)),
+                'tasks created with the preference disabled stay out of the panel menu manager');
             s.set_string('hover-action','none');await wait(150);
+            await checkPanelMenuSwitching({task, s, hover, click, key, check});
             await checkTaskMenu({b:task, s, hover, rightClick, key, check});
             task.window.minimize();await wait(250);await hover(task);await click();
             check(global.display.focus_window===task.window&&!task.window.minimized,
@@ -152,10 +210,15 @@ export default class Probe extends Extension {
             check(manager.activeMenu?.isOpen,'native menu is open before disable');
             Main.extensionManager.disableExtension(uuid);await wait(300);
             check(!manager.activeMenu,'disabling TIP-A closes the native menu it opened');
+            s.set_boolean('application-menu-on-right-click',true);
             Main.extensionManager.enableExtension(uuid);await wait(350);
             const rebuilt=Main.extensionManager.lookup(uuid).stateObj._bar;
             const rebuiltTask=rebuilt.tasks.get(task.window);
             check(rebuiltTask?.mapped,'re-enable restores the task button');
+            const rebuiltMenus = [...rebuilt.tasks.values()].map(t => t.menu);
+            check(rebuiltMenus.every(menu => panelMenus._menus.includes(menu)),
+                're-enable with the preference enabled registers the rebuilt task menus');
+            const removedMenu = rebuiltTask.menu;
             await hover(rebuiltTask);
             pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_MIDDLE,Clutter.ButtonState.PRESSED);
             await wait(50);
@@ -163,7 +226,18 @@ export default class Probe extends Extension {
             await wait(400);
             check(!rebuilt.tasks.has(task.window)&&rebuilt.tasks.size===2,
                 'middle click closes only the represented window after re-enable');
-            Main.extensionManager.disableExtension(uuid);
+            check(!panelMenus._menus.includes(removedMenu),
+                'removing a task unregisters its application menu');
+            const survivor = rebuilt.displayed[0];
+            await hover(survivor);await rightClick();
+            check(panelMenus.activeMenu === survivor.menu, 'a surviving task can open its application menu');
+            Main.extensionManager.disableExtension(uuid);await wait(250);
+            check(!panelMenus.activeMenu && rebuiltMenus.every(menu => !panelMenus._menus.includes(menu)),
+                'disable closes the active task application menu and unregisters all task menus');
+            const dateMenu = Main.panel.statusArea.dateMenu;
+            await hover(dateMenu);await click();
+            check(dateMenu.menu.isOpen, 'the calendar remains usable after TIP-A teardown');
+            await key(Clutter.KEY_Escape);
             GLib.file_set_contents(`${root}/result.json`,JSON.stringify({
                 pass:true,shell:Config.PACKAGE_VERSION,monitors:Main.layoutManager.monitors.length,
                 suite:'window-menu',checks}));
