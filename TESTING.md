@@ -277,7 +277,14 @@ after filtering and grouping. Focused-only buttons open an application menu
 and therefore report no direct window target. Panel mapping and clipping do not
 change membership. The first delivery is synchronous. Call the returned
 unsubscribe function on teardown and discard snapshots on extension state
-changes. The native probe checks initial delivery, copy isolation and grouping.
+changes. An empty list is a valid snapshot. Consumers that need to know whether
+workspace filtering is enabled can observe the existing `show-active-workspace`
+setting separately, since changing it can leave the activation targets the
+same. The native probe checks initial delivery, copy isolation and grouping.
+
+The GTK preferences probe checks that **Filter tasks to only active workspaces**
+and **Filter tasks to only panel monitor** retain the defaults and two-way
+bindings of `show-active-workspace` and `show-panel-monitor-only`.
 
 ## Task window menu
 

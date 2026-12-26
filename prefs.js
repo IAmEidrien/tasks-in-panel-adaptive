@@ -71,8 +71,8 @@ export default class Preferences extends ExtensionPreferences {
         spin(display, 'button-width', 'Maximum task width', 'Logical pixels. −1 means no configured maximum; short titles keep their natural width.', -1, 4096, 1);
         toggle(display, 'animate-on-close', 'Animate closing tasks');
         const visibility = group(tasks, 'Visibility');
-        toggle(visibility, 'show-active-workspace', 'Show on active workspace only');
-        toggle(visibility, 'show-panel-monitor-only', 'Show on panel monitor only');
+        toggle(visibility, 'show-active-workspace', 'Filter tasks to only active workspaces');
+        toggle(visibility, 'show-panel-monitor-only', 'Filter tasks to only panel monitor');
         toggle(visibility, 'group-windows', 'Group by application', 'Show one representative task. Previews include the matching filtered windows.');
         toggle(visibility, 'show-focused-window', 'Show focused window only', 'Primary click opens its application menu.');
         const taskInteraction = group(tasks, 'Interaction');
