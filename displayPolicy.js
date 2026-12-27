@@ -45,3 +45,26 @@ export function revealValue(value, page, start, width, upper) {
     else if (start + width > value + page) next = start + width - page;
     return Math.max(0, Math.min(Math.max(0, upper - page), next));
 }
+
+// Keep departures in their old slots while the live subsequence takes its
+// new order. Offsets invert only the reorder. Width changes move neighbours
+// through normal box allocation, including in a right-anchored panel.
+export function transitionSlots(current, targets, rtl) {
+    const live = new Set(targets);
+    const order = [...targets];
+    const origins = new Map();
+    const direction = rtl ? -1 : 1;
+    let x = 0;
+    current.forEach((task, index) => {
+        if (!live.has(task)) order.splice(index, 0, task);
+        origins.set(task, x + task.translation_x);
+        x += direction * task.visualWidth;
+    });
+    x = 0;
+    return order.map(task => {
+        const width = task.visualWidth;
+        const offset = (origins.get(task) ?? x) - x;
+        x += direction * width;
+        return {task, width, offset, opacity: task.opacity, target: live.has(task) ? task.assignedWidth : 0};
+    });
+}

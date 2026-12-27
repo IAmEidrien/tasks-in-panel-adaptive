@@ -71,7 +71,7 @@ export async function run({bar, settings: s, check, wait, screenshot, root, scal
     s.set_boolean('dynamic-task-display', true); s.set_int('minimum-title-characters', 3);
     s.set_int('button-width', 120); await wait(150);
     const beforeTheme = bar.metrics;
-    St.TextureCache.get_default().emit('icon-theme-changed'); await wait(200);
+    St.TextureCache.get_default().emit('icon-theme-changed'); await until(() => bar.metrics !== beforeTheme && a.every(t => t.titleEligible));
     check(bar.metrics !== beforeTheme && a.every(t => t.titleEligible), 'icon-theme notification reevaluates eligibility and layout');
 
     for (let n = 0; n < 9; n++) spawn('A', `Crowded window ${n}`);

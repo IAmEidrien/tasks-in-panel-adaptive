@@ -55,10 +55,6 @@
       <summary>Maximum task width</summary>
       <range min="-1" max="4096" />
     </key>
-    <key type="b" name="animate-on-close">
-      <default>true</default>
-      <summary>Animate on close</summary>
-    </key>
     <key name="application-menu-on-right-click" type="b">
       <default>false</default>
       <summary>Use the application menu for right-click and Down</summary>

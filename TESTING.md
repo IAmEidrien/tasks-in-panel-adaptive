@@ -336,3 +336,83 @@ A supplemental probe with Window Wheel Bridge (`6c00704`) and Fly-Pie v32 on
 46.0 and v33 on 50.1 checked that right-click and Down open the wheel for the
 represented window. It also verified the application-menu preference and the
 fallback to the native window menu when Fly-Pie is disabled.
+
+### Task motion
+
+Run the motion probe inside a disposable GNOME test image with a private bus.
+For the integrated case, add `--vshell`, `--dock` and repeat `--peer` for
+additional built extension directories, each containing its own metadata and
+resources. The runner copies them into the disposable profile and compiles
+their schemas. Use only trusted extensions.
+
+```sh
+python3 tests/native/run.py --suite motion --version 46 --scale 1 --output /tmp/tip-motion-46
+python3 tests/native/run.py --suite motion --version 50 --scale 2 --output /tmp/tip-motion-50
+```
+
+The probe starts with animations disabled. In the test session only,
+`global.force_animations` removes Shell's software-rendering inhibition. The
+probe then switches the desktop animation setting and changes St's slowdown
+factor. A factor of five must produce an 875 ms timeline. The probe captures
+grouped, expanding, expanded and contracting frames. It reverses an injected
+ordering snapshot, switches workspaces with a sticky task, alternates width
+limits 24 times and compares settled allocations with the policy targets.
+The separate interactions suite exercises actual Overview snapshots.
+
+The motion probe also checks activation snapshots, outgoing input state,
+window menus, bulk closure and disable during the final exit. With D2D-A it
+checks both the peer's displayed set during workspace changes and the running
+launcher for a minimized and restored single-window application. The result
+includes stage after-paint intervals in milliseconds during width changes.
+These are whole-session observations, including software rendering, client
+activity and scheduling gaps. They cannot isolate extension CPU time.
+
+#### Wayland observations
+
+The nested Shell 46.0 and headless Shell 50.1 sessions used llvmpipe. Scale 1
+and 2 refer to the St theme scale and matching Clutter font DPI. The tests used
+GTK clients and virtual input. The full integration profile loaded V-Shell
+(`30dcf52`), Dash to Dock Adaptive (`2b9fb37`), Desktop Cube Adaptive
+(`a615180`), Window Wheel Core (`6c00704`) and Fly-Pie (v32 on 46, revision
+`28ea7f4` on 50), with default menu handling.
+
+The 61-check crowding suite passed at 1× on 46.0 and 2× on 50.1, including
+real Pango readability, panel placements, fill, overflow, focus reveal,
+wheel input, retention of manual scrolling on reorder and grouped previews.
+The first 46 run caught an unwanted reveal on a pure reorder. Membership
+changes and order notifications now use separate conditions. The 90-check
+interactions suite passed on 46.0. The two-monitor 50.1 interactions run passed
+92 checks after waiting for the queued Overview layout. The 42-check window-menu suite passed
+on 50.1. A two-monitor 50.1 motion run checked departure to the other monitor
+and reuse of the original button when the filter changed.
+
+These sessions had no hardware acceleration, physical monitor hotplug or
+long-duration memory profiling. The retention checks count live buttons and
+check destruction and callback state. They do not establish heap stability.
+Logs included missing system services and trash support, Mutter client
+configuration warnings on 46, an invalid zero slowdown factor during integrated
+46 startup and a recurring `firstIcon.icon` exception in Shell 50's own
+`dash.js`. No task extension exception or disposed task access appeared in
+the accepted runs. Several concurrent runs exceeded fixed fixture delays. The
+probe now waits for specific state changes with bounds. A virtual pointer
+initially landed on Activities and opened Overview on integrated 50.1. The
+motion fixture resets hot corners after peer initialization and moves through
+the interior of the monitor before targeting the panel.
+
+Motion runs passed in all eight configurations below. The table gives median
+and 95th-percentile stage paint intervals in milliseconds. Coverage grew
+during the runs, including checks for changing animation policy mid-transition,
+monitor filtering and middle-click during a hover preview. The latter ran on
+46.0 standalone at 1×, integrated at 2× and on both integrated 50.1 runs.
+
+| Shell | St scale | Standalone median / p95 | Integrated median / p95 |
+| --- | --- | --- | --- |
+| 46.0 | 1× | 160.9 / 803.6 | 100.5 / 232.3 |
+| 46.0 | 2× | 53.1 / 156.1 | 79.7 / 173.3 |
+| 50.1 | 1× | 45.1 / 224.5 | 20.3 / 37.1 |
+| 50.1 | 2× | 70.4 / 177.7 | 34.8 / 69.4 |
+
+Several sessions shared two CPUs. The integrated 50.1 measurements ran
+sequentially. The long stalls in the concurrent sessions limit visual
+assessment at normal speed. No matched pre-change performance baseline was
+collected, so these numbers cannot establish a regression or a speedup.

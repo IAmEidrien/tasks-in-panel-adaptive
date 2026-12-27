@@ -10,6 +10,7 @@ import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
+import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
@@ -20,7 +21,7 @@ import {migrate} from './settings.js';
 import {backgroundStyle, visibleWindows} from './policy.js';
 import {Preview} from './preview.js';
 import {PanelFillConstraint, fillRegion} from './panelFill.js';
-import {ambiguousIcons, candidateWidths, suppressedApplications, revealValue} from './displayPolicy.js';
+import {ambiguousIcons, candidateWidths, suppressedApplications, revealValue, transitionSlots} from './displayPolicy.js';
 import {TitleMeasure, readableTitle} from './titleLayout.js';
 import {IconIdentity} from './iconIdentity.js';
 import {readOverviewOrder, orderedWindows} from './overviewOrder.js';
@@ -31,11 +32,14 @@ const appKey = w => w ? appFor(w)?.get_id() ?? w.get_wm_class() ?? w : null;
 
 const Task = GObject.registerClass(class Task extends St.Button {
     _init(bar, window) {
-        super._init({style_class: 'panel-button tip-task', reactive: true,
-            can_focus: true, track_hover: true,
+        super._init({style_class: 'panel-button tip-task', visible: false, reactive: false, clip_to_allocation: true,
+            can_focus: false, track_hover: false,
             button_mask: (St.ButtonMask.PRIMARY ?? St.ButtonMask.ONE) |
                 (St.ButtonMask.MIDDLE ?? St.ButtonMask.TWO) | (St.ButtonMask.SECONDARY ?? St.ButtonMask.THREE)});
         this.bar = bar;
+        this.visualWidth = 0;
+        this.width = 0;
+        this.opacity = 0;
         this.window = window;
         this.box = new St.BoxLayout();
         this.icon = new St.Icon({icon_size: 18, fallback_icon_name: 'application-x-executable-symbolic'});
@@ -72,8 +76,24 @@ const Task = GObject.registerClass(class Task extends St.Button {
             'unmanaging', () => this.bar.removeWindow(window), this);
     }
 
+    setMember(member) {
+        if (this.member === member) return;
+        this.member = member;
+        this.reactive = this.can_focus = this.track_hover = member;
+        if (member) {
+            this.syncMenuManager();
+            return;
+        }
+        this.cancelHover();
+        if (this.bar.preview.source === this) this.bar.preview.close();
+        this.windowMenu?.close();
+        this.setMenuManager(null);
+        if (this.has_key_focus()) global.stage.set_key_focus(null);
+        if (this.bar.keyboardReveal === this) this.bar.keyboardReveal = null;
+    }
+
     syncMenuManager() {
-        this.setMenuManager(this.bar.options.applicationMenuOnRightClick ? Main.panel.menuManager : null);
+        this.setMenuManager(this.member && this.bar.options.applicationMenuOnRightClick ? Main.panel.menuManager : null);
     }
 
     setMenuManager(manager) {
@@ -133,6 +153,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
     }
 
     handleKey(symbol) {
+        if (!this.member) return Clutter.EVENT_PROPAGATE;
         if ([Clutter.KEY_space, Clutter.KEY_Return, Clutter.KEY_KP_Enter].includes(symbol)) {
             this.activate(Clutter.BUTTON_PRIMARY);
             return Clutter.EVENT_STOP;
@@ -149,7 +170,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
     }
 
     activate(button) {
-        if (this.dead || this.closing) return;
+        if (this.dead || !this.member) return;
         this.cancelHover();
         this.bar.preview.close();
         if (button === Clutter.BUTTON_SECONDARY && !this.bar.options.applicationMenuOnRightClick) {
@@ -204,7 +225,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
 
     onHover() {
         this.cancelHover();
-        if (this.dead || this.closing) return;
+        if (this.dead || !this.member) return;
         this.box.opacity = this.hover || this.window.appears_focused || this.has_key_focus() ? 255 : 160;
         if (!this.hover) { this.bar.preview.requestClose(); return; }
         if (this.dead || Main.overview.visible || Main.sessionMode.isLocked || this.menu.isOpen || this.windowMenu) return;
@@ -229,7 +250,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
         if (this.dead) return;
         this.dead = true;
         this.cancelHover();
-        this.window.disconnectObject(this);
+        if (!this.closing) this.window.disconnectObject(this);
         this.app?.disconnectObject(this);
         this.titleMetrics = this.titleMetricsKey = null;
         if (this.bar.preview.source === this) this.bar.preview.close();
@@ -306,6 +327,13 @@ const TaskBar = GObject.registerClass({
             }
             this.queueRefresh();
         });
+        this.animationSettings = St.Settings.get();
+        this.animationSettings.connectObject('notify::enable-animations', () => {
+            if (!this.animationSettings.enable_animations) this.finishMotion();
+        }, this);
+        this.connect('notify::mapped', () => {
+            if (!this.mapped) this.finishMotion();
+        });
         this.themeContext = St.ThemeContext.get_for_stage(global.stage);
         this.themeContext.connectObject('changed', () => { this.identities.clear(); this.measure.invalidate(); this.revealPending = true; this.queueRefresh(); }, this);
         St.TextureCache.get_default().connectObject('icon-theme-changed', () => { this.identities.clear(); this.measure.invalidate(); this.queueRefresh(); }, this);
@@ -344,7 +372,7 @@ const TaskBar = GObject.registerClass({
             focusedOnly: s.get_boolean('show-focused-window'), group: s.get_boolean('group-windows'),
             applicationMenuOnRightClick: s.get_boolean('application-menu-on-right-click'),
             monochrome: s.get_boolean('desaturate-icon'), maxWidth: s.get_int('button-width'),
-            middleClickClose: s.get_boolean('middle-click-close'), animate: s.get_boolean('animate-on-close'), hover: s.get_string('hover-action'), delay: s.get_int('hover-delay'),
+            middleClickClose: s.get_boolean('middle-click-close'), hover: s.get_string('hover-action'), delay: s.get_int('hover-delay'),
             previewHeight: s.get_int('preview-height'), threshold: s.get_int('minimum-title-characters'),
             scroll: s.get_boolean('container-scroll'), position: s.get_string('container-position'), weight: s.get_string('container-font-weight')};
         this.set_style(backgroundStyle(s.get_boolean('container-custom-background'),
@@ -409,25 +437,19 @@ const TaskBar = GObject.registerClass({
         for (const w of this.eligible) if (!appRanks.has(appKey(w))) appRanks.set(appKey(w), rank.get(w));
         shown.sort((a, b) => this.options.group
             ? appRanks.get(appKey(a)) - appRanks.get(appKey(b)) : rank.get(a) - rank.get(b));
-        const presentation = [...shown, ...ordered.filter(w => !shown.includes(w))];
-        presentation.forEach((w, index) => {
-            const task = this.tasks.get(w);
-            if (this.box.get_child_at_index(index) !== task) this.box.set_child_at_index(task, index);
-        });
         this.syncPresence(shown.length > 0);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const titles = ambiguousIcons(shown.map(w => ({id: w, icon: this.identities.get(appFor(w)?.icon, scale)})));
         const members = new Set(shown);
-        const changed = !this.members || members.size !== this.members.size || shown.some(w => !this.members.has(w));
-        if (changed) this.revealPending = true;
+        const changed = !this.displayed || shown.length !== this.displayed.length ||
+            shown.some((w, i) => this.displayed[i].window !== w);
+        if (!this.members || members.size !== this.members.size || shown.some(w => !this.members.has(w)))
+            this.revealPending = true;
         this.members = members;
         this.displayed = shown.map(w => this.tasks.get(w));
         for (const [w, task] of this.tasks) {
-            task.visible = shown.includes(w);
-            if (!task.visible) {
-                task.cancelHover();
-                if (this.preview.source === task) this.preview.close();
-            }
+            task.setMember(members.has(w));
+            if (!task.member) continue;
             task.render(titles.has(w), this.suppressed.has(appKey(w)));
         }
         this.metrics = this.displayed.map(t => this.measure.measure(t, this.options));
@@ -468,7 +490,7 @@ const TaskBar = GObject.registerClass({
     }
 
     layoutTasks() {
-        if (!this.metrics) return;
+        if (!this.metrics || this.refreshTimer) return;
         const scale = this.themeContext.scale_factor;
         const capacity = this.capacity();
         this.lastCapacity = capacity;
@@ -480,13 +502,84 @@ const TaskBar = GObject.registerClass({
         this.suppressed = suppressedApplications(this.metrics, widths, this.suppressed,
             (m, w) => readableTitle(m, w, this.options.threshold), 2 * scale);
         this.metrics.forEach((m, i) => {
-            if (m.id.dead || m.id.closing || !m.id.visible) return;
+            if (!m.id.member) return;
             const suppressed = this.suppressed.has(m.app);
             m.id.setSuppressed(suppressed);
-            const width = suppressed ? m.iconWidth : widths[i];
-            if (m.id.assignedWidth !== width) { m.id.assignedWidth = width; m.id.width = width; }
+            m.id.assignedWidth = suppressed ? m.iconWidth : widths[i];
         });
+        this.present();
         if (this.revealPending) this.queueReveal();
+    }
+
+    present() {
+        // A refresh (including one caused by our own viewport resizing)
+        // must not restart a transition with unchanged destinations.
+        if (this.targets?.length === this.displayed.length &&
+            this.displayed.every((t, i) => this.targets[i].task === t &&
+                this.targets[i].width === t.assignedWidth)) return;
+        this.targets = this.displayed.map(task => ({task, width: task.assignedWidth}));
+        this.stopMotion();
+        const slots = transitionSlots(this.box.get_children().filter(t => t.visible),
+            this.displayed, this.box.get_text_direction() === Clutter.TextDirection.RTL);
+        slots.forEach(({task}, i) => {
+            if (this.box.get_child_at_index(i) !== task) this.box.set_child_at_index(task, i);
+            task.show();
+        });
+
+        const draw = progress => {
+            // Round shared edges once, so fractional widths never add a
+            // scrollbar pixel per button. Keep glyphs and icons unscaled.
+            let edge = 0;
+            for (const {task, width, target, offset, opacity} of slots) {
+                const start = Math.round(edge);
+                edge += width + (target - width) * progress;
+                const next = Math.round(edge) - start;
+                if (task.visualWidth !== next) {
+                    task.visualWidth = next;
+                    task.width = next;
+                }
+                if (offset || task.translation_x) task.translation_x = offset * (1 - progress);
+                const alpha = target ? 255 : 0;
+                if (alpha !== opacity) task.opacity = Math.round(opacity + (alpha - opacity) * progress);
+                if (!target && progress === 1) {
+                    if (task.closing) task.destroy();
+                    else task.hide();
+                }
+            }
+            if (progress === 1 && !this.hasTasks) this.opacity = 0;
+            if (this.revealPending) this.queueReveal();
+        };
+        const duration = this.mapped ? Math.floor(adjustAnimationTime(175)) : 0;
+        if (!duration || !slots.some(s => s.width !== s.target || s.offset)) {
+            draw(1);
+            return;
+        }
+        draw(0);
+        // Raw timelines do not apply Shell's animation policy themselves.
+        const timeline = new Clutter.Timeline({actor: this, duration});
+        timeline.set_progress_mode(Clutter.AnimationMode.EASE_OUT_QUAD);
+        this.motion = timeline;
+        this.drawMotion = draw;
+        timeline.connect('new-frame', () => {
+            const progress = timeline.get_progress();
+            if (timeline === this.motion && progress < 1) draw(progress);
+        });
+        timeline.connect('completed', () => {
+            if (timeline === this.motion) this.finishMotion();
+        });
+        timeline.start();
+    }
+
+    finishMotion() {
+        const draw = this.drawMotion;
+        this.stopMotion();
+        draw?.(1);
+    }
+
+    stopMotion() {
+        const timeline = this.motion;
+        this.motion = this.drawMotion = null;
+        timeline?.stop();
     }
 
     queueReveal() {
@@ -499,13 +592,14 @@ const TaskBar = GObject.registerClass({
             if (!this.revealPending || !this.view.mapped || this.view.width <= 0) return;
             const focused = global.display.focus_window;
             const keyboard = this.keyboardReveal;
-            const task = keyboard?.visible && !keyboard.dead && !keyboard.closing ? keyboard : this.displayed?.find(t =>
+            const task = keyboard?.member && !keyboard.dead ? keyboard : this.displayed?.find(t =>
                 !t.dead && !t.closing && t.visible && (t.window === focused || focused?.get_transient_for() === t.window ||
                 (this.options.group && appKey(focused) === t.appKey)));
             if (task && task.width > 0) {
                 const adj = this.view.hadjustment;
-                adj.value = revealValue(adj.value, adj.page_size, task.x, task.width, adj.upper);
+                adj.value = revealValue(adj.value, adj.page_size, task.x + task.translation_x, task.width, adj.upper);
             }
+            if (this.motion || this.layoutLater || this.refreshTimer) return;
             this.revealPending = false;
             this.keyboardReveal = null;
         });
@@ -515,7 +609,8 @@ const TaskBar = GObject.registerClass({
     syncPresence(hasTasks) {
         this.hasTasks = hasTasks;
         // Keep visible/mapped and allocated: hiding the actor would collapse fill.
-        this.opacity = hasTasks ? 255 : 0;
+        if (hasTasks) this.opacity = 255;
+        else if (!this.targets?.length && !this.motion) this.opacity = 0;
         this.reactive = hasTasks;
         this.track_hover = hasTasks;
         this.accessible_role = hasTasks ? this.taskRole : Atk.Role.REDUNDANT_OBJECT;
@@ -538,10 +633,16 @@ const TaskBar = GObject.registerClass({
         if (!task) return;
         this.tasks.delete(window);
         task.closing = true;
-        task.cancelHover();
-        task.setMenuManager(null);
-        if (this.options.animate && this.mapped) task.ease({opacity: 0, duration: 150, onComplete: () => task.destroy()});
-        else task.destroy();
+        task.setMember(false);
+        window.disconnectObject(task);
+        task.app?.disconnectObject(task);
+        task.app = null;
+        if (!task.visible) task.destroy();
+        if (this.members.delete(window)) {
+            this.displayed = this.displayed.filter(t => t !== task);
+            this.emit('displayed-windows-changed');
+            this.revealPending = true;
+        }
         this.queueRefresh();
     }
 
@@ -575,7 +676,7 @@ const TaskBar = GObject.registerClass({
             if (Math.abs(this.scrollDelta) < 1) return Clutter.EVENT_STOP;
             step = Math.sign(this.scrollDelta); this.scrollDelta = 0;
         } else step = [Clutter.ScrollDirection.UP, Clutter.ScrollDirection.LEFT].includes(dir) ? -1 : 1;
-        const windows = this.box.get_children().filter(t => t.visible && !t.closing).map(t => t.window);
+        const windows = this.displayed.map(t => t.window);
         if (windows.length < 2) return Clutter.EVENT_PROPAGATE;
         const focused = global.display.focus_window;
         const current = windows.findIndex(w => w === focused || focused?.get_transient_for() === w ||
@@ -589,10 +690,13 @@ const TaskBar = GObject.registerClass({
 
     destroy() {
         this.dead = true;
+        this.stopMotion();
+        this.targets = this.eligible = null;
         if (this.layoutLater) global.compositor.get_laters().remove(this.layoutLater);
         this.layoutLater = 0;
         if (this.revealPaintSignal) global.stage.disconnect(this.revealPaintSignal);
         this.revealPaintSignal = 0;
+        this.animationSettings.disconnectObject(this);
         this.themeContext.disconnectObject(this);
         St.TextureCache.get_default().disconnectObject(this);
         for (const actor of [Main.panel, Main.panel._leftBox, Main.panel._centerBox, Main.panel._rightBox])
@@ -636,9 +740,7 @@ export default class TasksInPanelAdaptive extends Extension {
     watchDisplayedWindows(callback) {
         const bar = this._bar;
         if (!bar || bar.dead) return null;
-        const publish = () => callback(bar.menuOnly ? [] : bar.displayed
-            .filter(task => !task.dead && !task.closing && task.visible && task.reactive)
-            .map(task => task.window));
+        const publish = () => callback(bar.menuOnly ? [] : bar.displayed.map(task => task.window));
         publish();
         let changedId = bar.connect('displayed-windows-changed', publish);
         let destroyId = bar.connect('destroy', () => {

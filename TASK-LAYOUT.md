@@ -92,3 +92,31 @@ theme/panel/application signals and the measurement actors, and releases the
 additional candidate/member/suppression references. Closed or closing task actors
 are excluded from delayed layout and reveal operations. Existing preview/menu
 cleanup and overview-order snapshots remain in place.
+
+## Task transitions
+
+The ordered `displayed` array is the source for wheel activation and
+`watchDisplayedWindows()`. Focused-only menu buttons publish no activation
+targets. An unmanaging window leaves the snapshot immediately. A filtered
+button loses focusability, pointer input, hover work and menu registration
+before its exit begins. It can return using the same actor. A closed window's
+button is destroyed on exit or teardown.
+
+Only current members enter title measurement, width distribution and suppression.
+The resulting task identities and assigned widths form the destination. A
+repeated refresh with the same destination leaves the current transition alone.
+`transitionSlots()` interleaves outgoing buttons with the new order, preserving
+their old slots while they contract. It computes the displacement of each
+surviving button from its current translated position, in box coordinates.
+The box allocates real widths, so neighbours follow expansions and contractions
+and the scroll adjustment tracks the actual content. Translation only compensates
+for changes in order. The reveal calculation includes the translation.
+
+One actor-bound Clutter timeline drives the strip. Shell's
+`adjustAnimationTime(175)` supplies its duration once. Replacing a transition
+starts from the last applied widths, translations and opacities. Rounding
+cumulative edges avoids accumulating independent per-task rounding errors.
+Buttons clip their contents and never scale glyphs or icons. Unmapping the bar
+or disabling system animation finishes the active layout. Extension teardown
+stops the timeline before destroying the entire box, including departing actors
+that have already left the window map.

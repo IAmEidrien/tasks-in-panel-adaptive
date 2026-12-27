@@ -69,7 +69,6 @@ export default class Preferences extends ExtensionPreferences {
             'Hide an application’s task titles when fewer characters fit. Complete short titles remain visible.', 1, 12, 1);
         toggle(display, 'desaturate-icon', 'Monochrome icons');
         spin(display, 'button-width', 'Maximum task width', 'Logical pixels. −1 means no configured maximum; short titles keep their natural width.', -1, 4096, 1);
-        toggle(display, 'animate-on-close', 'Animate closing tasks');
         const visibility = group(tasks, 'Visibility');
         toggle(visibility, 'show-active-workspace', 'Filter tasks to only active workspaces');
         toggle(visibility, 'show-panel-monitor-only', 'Filter tasks to only panel monitor');

@@ -165,7 +165,7 @@ export default class Probe extends Extension {
             Gio.Subprocess.new(['gjs','-m',`${root}/client.js`,`org.eidrien.TipTest${app}`,title],Gio.SubprocessFlags.NONE);
             await wait(550);
         }
-        for(let n=0;n<25&&bar.tasks.size<3;n++)await wait(200);
+        for(let n=0;n<100&&bar.tasks.size<3;n++)await wait(200);
         check(bar.tasks.size===3,'tracked three real windows');
         Main.overview.hide();
         for(let n=0;n<40&&(Main.overview.visible||[...bar.tasks.keys()].some(w=>w.get_frame_rect().width<=0));n++)await wait(100);
@@ -193,6 +193,12 @@ export default class Probe extends Extension {
         const keyboard=backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         const rightClick=async()=>{pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.PRESSED);await wait(50);pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.RELEASED);await wait(200);};
         const key=async symbol=>{keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.PRESSED);await wait(50);keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.RELEASED);await wait(200);};
+        if (GLib.getenv('TEST_SUITE') === 'motion') {
+            const {run} = await import('./motion.js');
+            const timing = await run({bar, ext, s, check, wait, screenshot, uuid, key, pointer, move, rightClick});
+            GLib.file_set_contents(`${root}/result.json`,JSON.stringify({pass:true,shell:Config.PACKAGE_VERSION,scale,checks,timing}));
+            return;
+        }
         if (GLib.getenv('TEST_SUITE') === 'window-menu') {
             const task = shown().find(t => t.window.title === 'TIP B1');
             const panelMenus = Main.panel.menuManager;
@@ -268,8 +274,10 @@ export default class Probe extends Extension {
         s.set_boolean('show-active-workspace',true);
         const originalWorkspace=global.workspace_manager.get_active_workspace();
         global.workspace_manager.get_workspace_by_index(1).activate(global.get_current_time());await wait(350);
+        for(let n=0;n<50&&(bar.hasTasks||bar.motion||bar.layoutLater);n++)await wait(40);
         check(!bar.hasTasks&&bar.opacity===0&&!bar.reactive&&Math.abs(bar.get_width()-rightWidth)<=1,'empty workspace hides right container without losing allocation');
         originalWorkspace.activate(global.get_current_time());await wait(350);
+        for(let n=0;n<50&&(!bar.hasTasks||bar.motion||bar.layoutLater);n++)await wait(40);
         check(bar.hasTasks&&bar.reactive&&bar.opacity===255,'returning workspace restores right container');
         s.set_string('container-position','left');await wait(200);
 
@@ -286,6 +294,7 @@ export default class Probe extends Extension {
         check(shown().filter(t=>t.window.title.startsWith('TIP A')).every(t=>t.titleLabel.visible)&&!shown().find(t=>t.window.title==='TIP B1').titleLabel.visible,'adaptive titles distinguish ambiguous icons only');
         const a1=shown().find(t=>t.window.title==='TIP A1'), a2=shown().find(t=>t.window.title.startsWith('TIP A2')), b=shown().find(t=>t.window.title==='TIP B1');
         s.set_int('button-width',120);await wait(250);
+        for(let n=0;n<50&&(bar.refreshTimer||bar.layoutLater||bar.motion);n++)await wait(40);
         GLib.file_set_contents(`${root}/max-widths.json`,JSON.stringify(shown().map(t=>({title:t.window.title,size:t.get_transformed_size(),preferred:t.get_preferred_width(-1),box:t.box.get_preferred_width(-1),style:t.style}))));
         check(shown().every(t=>t.get_transformed_size()[0]<=120*scale+2),'maximum width enforced');
         s.set_int('button-width',-1);await wait(150);
@@ -395,6 +404,7 @@ export default class Probe extends Extension {
         for(const mode of modes) {
             if(mode!==null) {check(vshell?.state===1,'V-Shell enabled');vshell.stateObj.getSettings().set_int('overview-sort-windows',mode);await wait(500);}
             Main.activateWindow(a1.window);await wait(150);Main.overview.show();await wait(1000);
+            for(let n=0;n<60&&(bar.orderPaintSignal||bar.refreshTimer||bar.layoutLater||bar.motion);n++)await wait(40);
             const layouts=Main.overview._overview.controls._workspacesDisplay._workspacesViews.flatMap(v=>v._workspaces??[v._workspace]);
             const slots=layouts.flatMap(w=>w?._container?.layout_manager?._windowSlots??[]);
             const expected=[...new Set(slots.map(slot=>slot[4]?.metaWindow).filter(w=>shown().some(t=>t.window===w)))];

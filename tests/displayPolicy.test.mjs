@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {ambiguousIcons,candidateWidths,suppressedApplications,revealValue}=await import(
+const {transitionSlots,ambiguousIcons,candidateWidths,suppressedApplications,revealValue}=await import(
  `data:text/javascript,${encodeURIComponent(readFileSync(new URL('../displayPolicy.js',import.meta.url),'utf8'))}`);
 test('ambiguity uses rendered identity, not application grouping',()=>{
  const entries=[{id:'firefox1',icon:'firefox'},{id:'firefox2',icon:'firefox'},
@@ -40,4 +40,16 @@ test('focus reveal moves only the required distance and clamps after shrinking',
 test('a complete short title can restore at its natural width without spare pixels',()=>{
  const entry={app:'short',title:true,fullNatural:50,required:50};
  assert.equal(suppressedApplications([entry],[50],new Set(['short']),(m,w)=>w>=m.required,2).size,0);
+});
+
+test('departures keep their slots and reorders invert current visual offsets', () => {
+ const task = (visualWidth, translation_x = 0) => ({visualWidth, translation_x, assignedWidth: 60, opacity: 180});
+ const a = task(40, 4), b = task(22), c = task(80, -6), d = task(0);
+ const slots = transitionSlots([a,b,c], [c,a,d], false);
+ assert.deepEqual(slots.map(s => s.task), [c,b,a,d]);
+ assert.deepEqual(slots.map(s => s.target), [60,0,60,60]);
+ assert.deepEqual(slots.map(s => s.offset), [56,-40,-98,0]);
+ assert.deepEqual(transitionSlots([a,b,c], [c,a,d], true).map(s => s.offset), [-68,40,106,0]);
+ assert.deepEqual(transitionSlots([b], [], false).map(s => s.target), [0]);
+ assert.equal(transitionSlots([], [d], false)[0].width, 0);
 });

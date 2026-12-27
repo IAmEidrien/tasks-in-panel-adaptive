@@ -10,11 +10,13 @@ import subprocess
 import time
 
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument('--suite', choices=['interactions', 'crowding', 'window-menu'], default='interactions')
+p.add_argument('--suite', choices=['interactions', 'crowding', 'window-menu', 'motion'], default='interactions')
 p.add_argument('--timeout', type=int, default=240)
 p.add_argument('--scale', choices=['1','2'], default='1')
 p.add_argument('--version', choices=['46', '47', '48', '49', '50', '51'], default='46')
 p.add_argument('--output', type=Path, required=True)
+p.add_argument('--dock', type=Path)
+p.add_argument('--peer', action='append', type=Path, default=[])
 p.add_argument('--vshell', type=Path)
 p.add_argument('--xorg', action='store_true')
 p.add_argument('--multi-monitor', action='store_true')
@@ -31,11 +33,17 @@ shutil.copytree(source.parents[1], target,
                 ignore=shutil.ignore_patterns('.git', 'tests', '*.zip', '__pycache__'))
 subprocess.run(['glib-compile-schemas', '--strict', str(target / 'schemas')], check=True)
 enabled = ['tip-test@eidrien.local']
-if args.vshell:
-    vshell = extensions / 'vertical-workspaces@G-dH.github.com'
-    shutil.copytree(args.vshell, vshell, ignore=shutil.ignore_patterns('.git'))
-    subprocess.run(['glib-compile-schemas', '--strict', str(vshell/'schemas')], check=True)
-    enabled.insert(0, vshell.name)
+for path in [args.vshell, args.dock, *args.peer]:
+    if not path:
+        continue
+    uuid = json.loads((path / 'metadata.json').read_text())['uuid']
+    if not uuid or Path(uuid).name != uuid or uuid == '..':
+        raise ValueError('Expected an extension UUID')
+    peer = extensions / uuid
+    shutil.copytree(path, peer, ignore=shutil.ignore_patterns('.git', 'tests', 'docs', 'screenshots', 'assets'))
+    if (peer / 'schemas').is_dir():
+        subprocess.run(['glib-compile-schemas', '--strict', str(peer / 'schemas')], check=True)
+    enabled.insert(-1, peer.name)
 probe = extensions / 'tip-test@eidrien.local'
 probe.mkdir()
 (probe / 'metadata.json').write_text(json.dumps({
@@ -43,6 +51,7 @@ probe.mkdir()
     'shell-version': [args.version],
 }))
 shutil.copy(source / 'probe.js', probe / 'extension.js')
+shutil.copy(source / 'motion.js', probe / 'motion.js')
 shutil.copy(source / 'crowding.js', probe / 'crowding.js')
 shutil.copy(source / 'client.js', root / 'client.js')
 apps = root / 'data/applications'
@@ -53,6 +62,7 @@ env = dict(os.environ, MUTTER_DEBUG_DUMMY_MODE_SPECS='1920x1200' if args.scale =
            XDG_CONFIG_HOME=str(root / 'config'), XDG_CACHE_HOME=str(root / 'cache'),
            XDG_RUNTIME_DIR=str(root / 'runtime'), XDG_SESSION_TYPE='wayland',
            XDG_CURRENT_DESKTOP='GNOME', GSETTINGS_BACKEND='dconf', GTK_A11Y='none',
+           TEST_PEERS=json.dumps(enabled[:-1]), TEST_DOCK='1' if args.dock else '',
            TEST_VSHELL='1' if args.vshell else '', LIBGL_ALWAYS_SOFTWARE='1', GALLIUM_DRIVER='llvmpipe', LP_NUM_THREADS='2',
            DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={root}/runtime/system-bus')
 mode = '1920x1200' if args.scale == '2' else '1024x768'
