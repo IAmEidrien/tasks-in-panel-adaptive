@@ -11,6 +11,7 @@ import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import {getLoginManager} from 'resource:///org/gnome/shell/misc/loginManager.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
@@ -18,7 +19,7 @@ import {PopupMenuManager} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {AppMenu} from 'resource:///org/gnome/shell/ui/appMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {migrate} from './settings.js';
-import {backgroundStyle, visibleWindows} from './policy.js';
+import {backgroundStyle, inactiveTargets, visibleWindows} from './policy.js';
 import {Preview} from './preview.js';
 import {PanelFillConstraint, fillRegion} from './panelFill.js';
 import {ambiguousIcons, candidateWidths, suppressedApplications, revealValue, transitionSlots} from './displayPolicy.js';
@@ -71,6 +72,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
             'notify::skip-taskbar', () => this.bar.queueRefresh(),
             'notify::wm-class', () => this.bar.queueRefresh(),
             'notify::gtk-application-id', () => this.bar.queueRefresh(),
+            'notify::on-all-workspaces', () => this.bar.queueRefresh(),
             'workspace-changed', () => this.bar.queueRefresh(),
             'position-changed', () => this.bar.queueRefresh(),
             'unmanaging', () => this.bar.removeWindow(window), this);
@@ -264,7 +266,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
 });
 
 const TaskBar = GObject.registerClass({
-    Signals: {'displayed-windows-changed': {}},
+    Signals: {'displayed-windows-changed': {}, 'restoration-targets-changed': {}},
 }, class TaskBar extends PanelMenu.Button {
     _init(settings) {
         super._init(0.0, 'Tasks in Panel Adaptive', true);
@@ -311,14 +313,19 @@ const TaskBar = GObject.registerClass({
             if (this.monitor !== monitor) { this.monitor = monitor; this.queueRefresh(); }
         });
         global.display.connectObject('window-created', () => this.queueRefresh(),
+            'restacked', () => { if (this.options.group) this.queueRefresh(); },
+            'window-entered-monitor', () => this.queueRefresh(),
             'notify::focus-window', () => { this.revealPending = true; this.keyboardReveal = null; this.queueRefresh(); }, this);
         global.window_manager.connectObject('map', () => this.queueRefresh(), this);
         global.workspace_manager.connectObject('active-workspace-changed', () => this.queueRefresh(), this);
         Main.layoutManager.connectObject('monitors-changed', () => { this.preview.close(); this.queueRefresh(); }, this);
-        Main.overview.connectObject('showing', () => { this.stopHover(); this.captureOverviewOrder(); },
+        Main.overview.connectObject('showing', () => { this.stopHover(); this.queueRefresh(); this.captureOverviewOrder(); },
             'shown', () => this.captureOverviewOrder(),
             'hiding', () => this.captureOverviewOrder(), this);
-        this.sessionSignal = Main.sessionMode.connect('updated', () => this.stopHover());
+        this.sleepSignal = getLoginManager().connect('prepare-for-sleep', (_manager, sleeping) => {
+            if (!sleeping) this.queueRefresh();
+        });
+        this.sessionSignal = Main.sessionMode.connect('updated', () => { this.stopHover(); this.queueRefresh(); });
         this.settingsSignal = settings.connect('changed', () => {
             const applicationMenuOnRightClick = this.options.applicationMenuOnRightClick;
             this.stopHover(); this.readSettings();
@@ -456,10 +463,15 @@ const TaskBar = GObject.registerClass({
         this.queueLayout();
         // Focused-only buttons open an app menu instead of activating a
         // window. That action can change even when membership stays fixed.
-        if (changed || this.menuOnly !== this.options.focusedOnly) {
-            this.menuOnly = this.options.focusedOnly;
-            this.emit('displayed-windows-changed');
-        }
+        const directChanged = changed || this.menuOnly !== this.options.focusedOnly;
+        this.menuOnly = this.options.focusedOnly;
+        const inactive = inactiveTargets(windows, this.options, workspace,
+            this.monitor ?? Main.layoutManager.primaryIndex, global.display.focus_window, appKey);
+        const projectedChanged = inactive.size !== this.inactive?.size ||
+            [...inactive].some(w => !this.inactive.has(w));
+        this.inactive = inactive;
+        if (directChanged) this.emit('displayed-windows-changed');
+        if (directChanged || projectedChanged) this.emit('restoration-targets-changed');
     }
 
     capacity() {
@@ -638,11 +650,14 @@ const TaskBar = GObject.registerClass({
         task.app?.disconnectObject(task);
         task.app = null;
         if (!task.visible) task.destroy();
-        if (this.members.delete(window)) {
+        const projected = this.inactive.delete(window);
+        const displayed = this.members.delete(window);
+        if (displayed) {
             this.displayed = this.displayed.filter(t => t !== task);
             this.emit('displayed-windows-changed');
             this.revealPending = true;
         }
+        if (displayed || projected) this.emit('restoration-targets-changed');
         this.queueRefresh();
     }
 
@@ -702,7 +717,7 @@ const TaskBar = GObject.registerClass({
         for (const actor of [Main.panel, Main.panel._leftBox, Main.panel._centerBox, Main.panel._rightBox])
             actor.disconnectObject(this);
         this.measure.destroy();
-        this.metrics = this.displayed = this.members = this.keyboardReveal = null;
+        this.metrics = this.displayed = this.inactive = this.members = this.keyboardReveal = null;
         this.suppressed.clear();
         if (this.fillParent) this.fillParent.remove_constraint(this.fillConstraint);
         this.fillParent = null;
@@ -713,6 +728,7 @@ const TaskBar = GObject.registerClass({
         if (this.refreshTimer) GLib.source_remove(this.refreshTimer);
         this.refreshTimer = 0;
         this.settings.disconnect(this.settingsSignal);
+        getLoginManager().disconnect(this.sleepSignal);
         Main.sessionMode.disconnect(this.sessionSignal);
         global.display.disconnectObject(this);
         global.window_manager.disconnectObject(this);
@@ -738,20 +754,42 @@ export default class TasksInPanelAdaptive extends Extension {
     // One primary activation target per displayed button, even when the
     // panel is temporarily unmapped. Never expose mutable task bar state.
     watchDisplayedWindows(callback) {
+        return this._watchTargets(callback, false);
+    }
+
+    // Include buttons that would appear after switching workspaces. Only
+    // this API signals bar destruction with null. An empty array is live.
+    watchRestorableWindows(callback) {
+        return this._watchTargets(callback, true);
+    }
+
+    _watchTargets(callback, restoration) {
         const bar = this._bar;
         if (!bar || bar.dead) return null;
-        const publish = () => callback(bar.menuOnly ? [] : bar.displayed.map(task => task.window));
-        publish();
-        let changedId = bar.connect('displayed-windows-changed', publish);
+        const publish = () => {
+            const windows = bar.menuOnly ? [] : bar.displayed.map(task => task.window);
+            if (restoration) windows.push(...bar.inactive);
+            callback(windows);
+        };
+        const signal = restoration ? 'restoration-targets-changed' : 'displayed-windows-changed';
+        let changedId = bar.connect(signal, publish);
         let destroyId = bar.connect('destroy', () => {
             changedId = destroyId = 0;
+            if (restoration) callback(null);
         });
-        return () => {
+        const unsubscribe = () => {
             if (!changedId) return;
             bar.disconnect(changedId);
             bar.disconnect(destroyId);
             changedId = destroyId = 0;
         };
+        try {
+            publish();
+        } catch (error) {
+            unsubscribe();
+            throw error;
+        }
+        return unsubscribe;
     }
 
     disable() {

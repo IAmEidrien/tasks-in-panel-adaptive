@@ -282,6 +282,21 @@ workspace filtering is enabled can observe the existing `show-active-workspace`
 setting separately, since changing it can leave the activation targets the
 same. The native probe checks initial delivery, copy isolation and grouping.
 
+`watchRestorableWindows(callback)` uses the same synchronous subscription
+contract. With workspace filtering enabled it also projects the primary
+targets of other workspaces from live membership, stacking and the same
+monitor, focus and grouping rules. A pinned window can affect every group
+but needs a current button to qualify. The callback receives `null` on bar
+destruction. Discard that subscription and discover the current provider
+again after Shell finishes changing extension order.
+
+The interaction suite passed on nested Wayland with GNOME Shell 46.0 and
+two virtual Wayland monitors with 50.1. It checks concurrent snapshots,
+menu-only mode and bar teardown. The 50.1 run also logged a Shell dash
+icon sizing exception. Integration tests with Desktop Cube Adaptive
+exercised workspace changes, subscription replacement and a simulated
+resume notification. Physical suspend and long idle periods remain untested.
+
 The GTK preferences probe checks that **Filter tasks to only active workspaces**
 and **Filter tasks to only panel monitor** retain the defaults and two-way
 bindings of `show-active-workspace` and `show-panel-monitor-only`.

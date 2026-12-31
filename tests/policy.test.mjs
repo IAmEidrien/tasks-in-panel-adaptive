@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {visibleWindows,backgroundStyle}=await import(`data:text/javascript,${encodeURIComponent(readFileSync(new URL('../policy.js',import.meta.url),'utf8'))}`);
+const {visibleWindows,backgroundStyle,inactiveTargets}=await import(`data:text/javascript,${encodeURIComponent(readFileSync(new URL('../policy.js',import.meta.url),'utf8'))}`);
 const win=(app,monitor=0,workspace=0)=>({app,get_monitor:()=>monitor,located_on_workspace:w=>w===workspace,get_transient_for:()=>null});
 const key=w=>w.app;
 test('filters determine visible and grouped candidates before title eligibility',()=>{
@@ -40,4 +40,20 @@ test('overview snapshots remain stable while new windows append by creation sequ
  const a={get_stable_sequence:()=>1},b={get_stable_sequence:()=>2},c={get_stable_sequence:()=>3};
  assert.deepEqual(orderedWindows([c,a,b],new Map()),[a,b,c]);
  assert.deepEqual(orderedWindows([a,c,b],new Map([[b,0],[a,1]])),[b,a,c]);
+});
+
+test('inactive tasks project each workspace with the same grouping and monitor policy',()=>{
+ const make=(app,ws,monitor=0)=>({...win(app,monitor,ws),get_workspace:()=>ws});
+ const active=make('a',1), lower=make('a',2), upper=make('a',2), other=make('a',3);
+ const pinned={...make('a',1),located_on_workspace:()=>true};
+ const skipped={...make('b',2),skip_taskbar:true}, remote=make('c',2,1);
+ const all=[pinned,active,lower,upper,other,skipped,remote];
+ const project=(overrides={},focus=null)=>[...inactiveTargets(all,
+   {workspaceOnly:true,monitorOnly:true,group:true,...overrides},1,0,focus,key)];
+ assert.deepEqual(project(),[upper,other]);
+ assert.deepEqual(project({},pinned),[]);
+ assert.deepEqual(project({group:false}),[lower,upper,other]);
+ assert.deepEqual(project({monitorOnly:false}),[upper,remote,other]);
+ assert.deepEqual(project({focusedOnly:true}),[]);
+ assert.deepEqual(project({workspaceOnly:false}),[]);
 });

@@ -347,10 +347,13 @@ export default class Probe extends Extension {
         keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Escape,Clutter.KeyState.PRESSED);await wait(50);keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Escape,Clutter.KeyState.RELEASED);await wait(100);
         Main.popModal(escapeGrab);await wait(150);
         check(!bar.preview.visible&&global.display.focus_window===beforeEscape,'Escape from panel navigation dismisses preview');
-        let reported;
+        let reported, restorable;
+        const stopRestoration = ext.watchRestorableWindows(windows => { restorable = windows; });
+        check(shown().every(t => restorable.includes(t.window)), 'restoration snapshot includes current buttons');
         const unwatch = ext.watchDisplayedWindows(windows => { reported = windows; });
         check(reported.length === shown().length, 'task membership is published immediately');
         s.set_boolean('show-focused-window', true); await wait(250);
+        check(restorable.length === 0, 'menu-only mode publishes a live empty restoration set');
         check(reported.length === 0, 'app menu buttons are not window activation targets');
         s.set_boolean('show-focused-window', false); await wait(250);
         check(reported.length === shown().length, 'primary activation targets return');
@@ -446,6 +449,8 @@ export default class Probe extends Extension {
         s.set_boolean('container-fill-space',true);await wait(200);
         const fillParent=bar.fillParent, fillConstraint=bar.fillConstraint;
         Main.extensionManager.disableExtension(uuid);await wait(300);
+        check(restorable === null, 'destroyed bar invalidates restoration subscription');
+        stopRestoration();
         check(!fillParent.get_constraints().includes(fillConstraint),'disable removes active fill constraint');
         check(!Main.panel.statusArea.tasksInPanelTaskbar,'container removed with preview open');
         check(!bar.preview.closeTimer&&!bar.refreshTimer&&!bar.orderPaintSignal&&bar.tasks.size===0&&bar.overviewOrder.size===0,'disable cancels resources');
