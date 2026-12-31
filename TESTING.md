@@ -431,3 +431,39 @@ Several sessions shared two CPUs. The integrated 50.1 measurements ran
 sequentially. The long stalls in the concurrent sessions limit visual
 assessment at normal speed. No matched pre-change performance baseline was
 collected, so these numbers cannot establish a regression or a speedup.
+
+### Desktop and Overview activation
+
+Run `python3 tests/native/run.py --suite activation --version 46 --output /tmp/tip-activation`
+in a disposable nested Wayland session. For headless Shell 50, use `--version 50`.
+Use `--scale 2` for doubled St scale and font DPI. Add `--vshell`, `--dock` and
+`--peer` with built V-Shell, Dash to Dock Adaptive and Desktop Cube Adaptive
+directories to check the peer launcher and workspace preview.
+
+A regression probe on the preceding implementation (bbf4f17, Shell 46.0)
+temporarily raised B over A by hovering, restored minimized C via a keyboard
+action, then moved the pointer away from B. C initially had focus and was
+uppermost. Hover cleanup then lost that combined condition. The probe checks
+both focus and Mutter stacking order among overlapping clients.
+
+Individual task activation uses Mutter's workspace-aware activation followed
+by a native raise. Shell's Main.activateWindow also hides Overview. Calling
+the underlying operations directly preserves the Overview grab. While Shell
+owns keyboard input, the active workspace's first non-minimized normal MRU
+window supplies logical selection if no eligible client has focus. This does
+not send keystrokes through the grab. Focused-only application menu buttons
+remain outside individual task activation.
+
+On llvmpipe Wayland the activation suite passed on nested 46.0
+(1×, 65 checks) and headless 50.1 (2×, 66 checks including an extra hover readiness check) with V-Shell f7845e6, DC-A 95a2233 and D2D-A
+2b9fb37. Both the dock launcher and cube workspace preview returned after
+restoration. Both Shell versions reported null client focus on at least one
+Overview sample, then returned focus to the selected client on exit. The
+fullscreen checks invoked the button action directly because the panel may
+be hidden. Standalone 46.0 also passed at 2×. The separate desktop interaction
+runs passed 93 checks on 46.0 and 95 on dual-monitor 50.1 at 1×, including
+grouping, filters, menu-only mode, hover actions, keyboard and middle click.
+A 50.1 shutdown exposed a peer reconnect after panel disposal. TIP-A now
+disables on Shell shutdown to release subscriptions and menus before the
+panel goes away. The fixture still emits missing-service warnings and the
+stock 50.1 dash icon exception described above.

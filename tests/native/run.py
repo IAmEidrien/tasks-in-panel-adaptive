@@ -10,7 +10,7 @@ import subprocess
 import time
 
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument('--suite', choices=['interactions', 'crowding', 'window-menu', 'motion'], default='interactions')
+p.add_argument('--suite', choices=['interactions', 'crowding', 'window-menu', 'motion', 'activation'], default='interactions')
 p.add_argument('--timeout', type=int, default=240)
 p.add_argument('--scale', choices=['1','2'], default='1')
 p.add_argument('--version', choices=['46', '47', '48', '49', '50', '51'], default='46')
@@ -52,6 +52,7 @@ probe.mkdir()
 }))
 shutil.copy(source / 'probe.js', probe / 'extension.js')
 shutil.copy(source / 'motion.js', probe / 'motion.js')
+shutil.copy(source / 'activation.js', probe / 'activation.js')
 shutil.copy(source / 'crowding.js', probe / 'crowding.js')
 shutil.copy(source / 'client.js', root / 'client.js')
 apps = root / 'data/applications'

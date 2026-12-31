@@ -34,6 +34,7 @@ async function checkTaskMenu({b, s, hover, rightClick, key, check}) {
     await key(Clutter.KEY_Escape);
     check(!windowMenus._manager.activeMenu,'Escape dismisses the window menu');
     Main.overview.show();await wait(850);
+    for (let i = 0; i < 60 && (Main.overview._animationInProgress || b.bar.orderPaintSignal || b.bar.refreshTimer || b.bar.layoutLater || b.bar.motion); i++) await wait(40);
     await hover(b);await rightClick();
     check(Main.overview.visible&&windowMenus._manager.activeMenu?.isOpen&&windowMenuRequest.window===b.window&&
         b.window.minimized,'Overview opens the menu for the same minimized task');
@@ -97,6 +98,7 @@ async function checkPanelMenuSwitching({task, s, hover, click, key, check}) {
     Main.activateWindow(task.window);
     s.set_boolean('show-focused-window', true);
     await wait(250);
+    for (let i = 0; i < 50 && (task.bar.refreshTimer || task.bar.layoutLater); i++) await wait(40);
     check(task.bar.displayed.length === 1 && task.bar.displayed[0] === task,
         'focused-only mode keeps the focused task');
     await hoverFromDateMenu();
@@ -193,6 +195,12 @@ export default class Probe extends Extension {
         const keyboard=backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         const rightClick=async()=>{pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.PRESSED);await wait(50);pointer.notify_button(GLib.get_monotonic_time(),Clutter.BUTTON_SECONDARY,Clutter.ButtonState.RELEASED);await wait(200);};
         const key=async symbol=>{keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.PRESSED);await wait(50);keyboard.notify_keyval(GLib.get_monotonic_time(),symbol,Clutter.KeyState.RELEASED);await wait(200);};
+        if (GLib.getenv('TEST_SUITE') === 'activation') {
+            const {run} = await import('./activation.js');
+            const focus = await run({bar, s, check, wait, click, move, key});
+            GLib.file_set_contents(`${root}/result.json`, JSON.stringify({pass:true,shell:Config.PACKAGE_VERSION,scale,checks,focus}));
+            return;
+        }
         if (GLib.getenv('TEST_SUITE') === 'motion') {
             const {run} = await import('./motion.js');
             const timing = await run({bar, ext, s, check, wait, screenshot, uuid, key, pointer, move, rightClick});

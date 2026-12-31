@@ -68,6 +68,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
         this.connect('notify::allocation', () => { if (this.bar.revealPending) this.bar.queueReveal(); });
         window.connectObject(
             'notify::title', () => this.bar.queueRefresh(),
+            'notify::minimized', () => this.bar.queueRefresh(),
             'notify::appears-focused', () => this.bar.queueRefresh(),
             'notify::skip-taskbar', () => this.bar.queueRefresh(),
             'notify::wm-class', () => this.bar.queueRefresh(),
@@ -109,7 +110,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
         manager?.addMenu(this.menu);
     }
 
-    render(showTitles, suppressed = false) {
+    render(showTitles, suppressed, focus) {
         const o = this.bar.options;
         const app = appFor(this.window);
         if (app !== this.app) {
@@ -137,8 +138,7 @@ const Task = GObject.registerClass(class Task extends St.Button {
             if (o.monochrome) this.icon.add_effect(new Clutter.DesaturateEffect());
             this._monochrome = o.monochrome;
         }
-        const focused = this.window === global.display.focus_window ||
-            global.display.focus_window?.get_transient_for() === this.window;
+        const focused = this.bar.isFocused(this.window, focus);
         this.box.opacity = focused || this.hover || this.has_key_focus() ? 255 : 160;
         if (focused) this.add_style_pseudo_class('active');
         else this.remove_style_pseudo_class('active');
@@ -173,6 +173,10 @@ const Task = GObject.registerClass(class Task extends St.Button {
 
     activate(button) {
         if (this.dead || !this.member) return;
+        if (button === Clutter.BUTTON_PRIMARY && !this.bar.options.focusedOnly) {
+            this.bar.activateTask(this.window);
+            return;
+        }
         this.cancelHover();
         this.bar.preview.close();
         if (button === Clutter.BUTTON_SECONDARY && !this.bar.options.applicationMenuOnRightClick) {
@@ -190,9 +194,6 @@ const Task = GObject.registerClass(class Task extends St.Button {
                 this.app.open_new_window(global.get_current_time());
                 Main.overview.hide();
             }
-        } else if (button === Clutter.BUTTON_PRIMARY) {
-            if (this.window.appears_focused && !Main.overview.visible && this.window.can_minimize()) this.window.minimize();
-            else Main.activateWindow(this.window);
         }
     }
 
@@ -215,20 +216,30 @@ const Task = GObject.registerClass(class Task extends St.Button {
         }
     }
 
-    cancelHover() {
+    visibleStack() {
+        const workspace = global.workspace_manager.get_active_workspace();
+        const windows = workspace.list_windows().filter(w =>
+            w.get_monitor() === this.window.get_monitor() && w.showing_on_its_workspace());
+        return global.display.sort_windows_by_stacking(windows);
+    }
+
+    cancelHover(restore = true) {
         if (this.hoverTimer) GLib.source_remove(this.hoverTimer);
         this.hoverTimer = 0;
-        if (this.raised && this.previousTop) {
-            try { if (this.previousTop.get_compositor_private()) this.previousTop.raise(); } catch (_) { /* Window closed. */ }
-        }
+        const previous = this.previousTop;
         this.previousTop = null;
-        this.raised = false;
+        // Only undo our own temporary raise while it still owns the top
+        // position. Never restack over a later activation or workspace change.
+        if (!restore || !previous || this.closing || this.window.appears_focused) return;
+        const stack = this.visibleStack();
+        if (stack.at(-1) === this.window && stack.includes(previous) && !this.bar.closed.has(previous))
+            previous.raise();
     }
 
     onHover() {
         this.cancelHover();
         if (this.dead || !this.member) return;
-        this.box.opacity = this.hover || this.window.appears_focused || this.has_key_focus() ? 255 : 160;
+        this.box.opacity = this.hover || this.bar.isFocused(this.window) || this.has_key_focus() ? 255 : 160;
         if (!this.hover) { this.bar.preview.requestClose(); return; }
         if (this.dead || Main.overview.visible || Main.sessionMode.isLocked || this.menu.isOpen || this.windowMenu) return;
         const action = this.bar.options.hover;
@@ -239,10 +250,14 @@ const Task = GObject.registerClass(class Task extends St.Button {
             if (this.dead || !this.hover || !this.visible || Main.overview.visible) return GLib.SOURCE_REMOVE;
             if (action === 'preview') this.bar.preview.open(this, this.bar.previewWindows(this));
             else {
-                const windows = this.window.get_workspace()?.list_windows().filter(w => w.get_monitor() === this.window.get_monitor()) ?? [];
-                this.previousTop = global.display.sort_windows_by_stacking(windows).at(-1);
-                this.window.raise();
-                this.raised = true;
+                if (this.window.located_on_workspace(global.workspace_manager.get_active_workspace()) &&
+                    this.window.showing_on_its_workspace()) {
+                    const top = this.visibleStack().at(-1);
+                    if (top !== this.window) {
+                        this.previousTop = top;
+                        this.window.raise();
+                    }
+                }
             }
             return GLib.SOURCE_REMOVE;
         });
@@ -315,13 +330,17 @@ const TaskBar = GObject.registerClass({
         global.display.connectObject('window-created', () => this.queueRefresh(),
             'restacked', () => { if (this.options.group) this.queueRefresh(); },
             'window-entered-monitor', () => this.queueRefresh(),
-            'notify::focus-window', () => { this.revealPending = true; this.keyboardReveal = null; this.queueRefresh(); }, this);
+            'notify::focus-window', () => {
+                for (const task of this.tasks.values())
+                    if (task.previousTop || (task.hoverTimer && this.options.hover === 'raise')) task.cancelHover(false);
+                this.revealPending = true; this.keyboardReveal = null; this.queueRefresh(); }, this);
         global.window_manager.connectObject('map', () => this.queueRefresh(), this);
         global.workspace_manager.connectObject('active-workspace-changed', () => this.queueRefresh(), this);
         Main.layoutManager.connectObject('monitors-changed', () => { this.preview.close(); this.queueRefresh(); }, this);
         Main.overview.connectObject('showing', () => { this.stopHover(); this.queueRefresh(); this.captureOverviewOrder(); },
             'shown', () => this.captureOverviewOrder(),
-            'hiding', () => this.captureOverviewOrder(), this);
+            'hiding', () => this.captureOverviewOrder(),
+            'hidden', () => this.queueRefresh(), this);
         this.sleepSignal = getLoginManager().connect('prepare-for-sleep', (_manager, sleeping) => {
             if (!sleeping) this.queueRefresh();
         });
@@ -421,6 +440,41 @@ const TaskBar = GObject.registerClass({
         }
     }
 
+    focusedWindow() {
+        const focused = global.display.focus_window;
+        if (!Main.overview.visible) return focused;
+        const workspace = global.workspace_manager.get_active_workspace();
+        if (focused && !focused.minimized && focused.located_on_workspace(workspace)) return focused;
+        // Overview can own the keyboard. Mutter still updates workspace
+        // recency on activation, including selection by other extensions.
+        return global.display.get_tab_list(Meta.TabList.NORMAL_ALL, workspace)
+            .find(w => !w.minimized && w.located_on_workspace(workspace)) ?? null;
+    }
+
+    isFocused(window, focused = this.focusedWindow()) {
+        return !window.minimized && window.located_on_workspace(global.workspace_manager.get_active_workspace()) &&
+            (focused === window || focused?.get_transient_for() === window);
+    }
+
+    activateTask(window, toggle = true) {
+        const time = global.get_current_time();
+        const workspace = global.workspace_manager.get_active_workspace();
+        const minimize = toggle && this.isFocused(window) && window.can_minimize();
+        this.stopHover(false);
+        if (minimize) {
+            window.minimize();
+        } else {
+            // Main.activateWindow also hides Overview. Keep the Shell grab
+            // and use Mutter's native transient-aware restoration and focus.
+            if (window.located_on_workspace(workspace)) window.activate(time);
+            else window.get_workspace().activate_with_focus(window, time);
+            // Activation flushes pending visibility before this final raise.
+            window.raise();
+        }
+        this.revealPending = true;
+        this.queueRefresh();
+    }
+
     refresh() {
         const windows = global.display.sort_windows_by_stacking(global.get_window_actors().map(a => a.meta_window)
             .filter(w => w && !this.closed.has(w) && w.window_type !== Meta.WindowType.MODAL_DIALOG));
@@ -433,10 +487,11 @@ const TaskBar = GObject.registerClass({
             this.box.add_child(task);
         }
         const workspace = global.workspace_manager.get_active_workspace();
+        const focused = this.focusedWindow();
         this.eligible = visibleWindows(ordered, {...this.options, group: false}, workspace,
-            this.monitor ?? Main.layoutManager.primaryIndex, global.display.focus_window, appKey);
+            this.monitor ?? Main.layoutManager.primaryIndex, focused, appKey);
         const shown = visibleWindows(windows, this.options, workspace,
-            this.monitor ?? Main.layoutManager.primaryIndex, global.display.focus_window, appKey);
+            this.monitor ?? Main.layoutManager.primaryIndex, focused, appKey);
         // A grouped application keeps its first eligible member's slot even
         // when focus selects a different representative window.
         const rank = new Map(ordered.map((w, i) => [w, i]));
@@ -457,7 +512,7 @@ const TaskBar = GObject.registerClass({
         for (const [w, task] of this.tasks) {
             task.setMember(members.has(w));
             if (!task.member) continue;
-            task.render(titles.has(w), this.suppressed.has(appKey(w)));
+            task.render(titles.has(w), this.suppressed.has(appKey(w)), focused);
         }
         this.metrics = this.displayed.map(t => this.measure.measure(t, this.options));
         this.queueLayout();
@@ -466,7 +521,7 @@ const TaskBar = GObject.registerClass({
         const directChanged = changed || this.menuOnly !== this.options.focusedOnly;
         this.menuOnly = this.options.focusedOnly;
         const inactive = inactiveTargets(windows, this.options, workspace,
-            this.monitor ?? Main.layoutManager.primaryIndex, global.display.focus_window, appKey);
+            this.monitor ?? Main.layoutManager.primaryIndex, focused, appKey);
         const projectedChanged = inactive.size !== this.inactive?.size ||
             [...inactive].some(w => !this.inactive.has(w));
         this.inactive = inactive;
@@ -602,7 +657,7 @@ const TaskBar = GObject.registerClass({
             global.stage.disconnect(this.revealPaintSignal);
             this.revealPaintSignal = 0;
             if (!this.revealPending || !this.view.mapped || this.view.width <= 0) return;
-            const focused = global.display.focus_window;
+            const focused = this.focusedWindow();
             const keyboard = this.keyboardReveal;
             const task = keyboard?.member && !keyboard.dead ? keyboard : this.displayed?.find(t =>
                 !t.dead && !t.closing && t.visible && (t.window === focused || focused?.get_transient_for() === t.window ||
@@ -661,9 +716,9 @@ const TaskBar = GObject.registerClass({
         this.queueRefresh();
     }
 
-    stopHover() {
+    stopHover(restore = true) {
         this.preview.close();
-        for (const task of this.tasks.values()) task.cancelHover();
+        for (const task of this.tasks.values()) task.cancelHover(restore);
     }
 
     scroll(event) {
@@ -693,13 +748,12 @@ const TaskBar = GObject.registerClass({
         } else step = [Clutter.ScrollDirection.UP, Clutter.ScrollDirection.LEFT].includes(dir) ? -1 : 1;
         const windows = this.displayed.map(t => t.window);
         if (windows.length < 2) return Clutter.EVENT_PROPAGATE;
-        const focused = global.display.focus_window;
+        const focused = this.focusedWindow();
         const current = windows.findIndex(w => w === focused || focused?.get_transient_for() === w ||
             (this.options.group && appKey(w) === appKey(focused)));
         const next = windows[current < 0 ? (step > 0 ? 0 : windows.length - 1) : (current + step + windows.length) % windows.length];
-        if (next === global.display.focus_window) return Clutter.EVENT_PROPAGATE;
-        this.stopHover();
-        Main.activateWindow(next);
+        if (next === focused) return Clutter.EVENT_PROPAGATE;
+        this.activateTask(next, false);
         return Clutter.EVENT_STOP;
     }
 
@@ -749,6 +803,8 @@ export default class TasksInPanelAdaptive extends Extension {
         this.settings = this.getSettings();
         migrate(this.settings, this);
         this._bar = new TaskBar(this.settings);
+        // Tear down menus and subscriptions before Shell disposes the panel.
+        this._shutdown = global.connect('shutdown', () => this.disable());
     }
 
     // One primary activation target per displayed button, even when the
@@ -793,6 +849,8 @@ export default class TasksInPanelAdaptive extends Extension {
     }
 
     disable() {
+        if (this._shutdown) global.disconnect(this._shutdown);
+        this._shutdown = 0;
         this._bar?.destroy();
         this._bar = null;
         this.settings = null;
