@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const {transitionSlots,ambiguousIcons,candidateWidths,suppressedApplications,revealValue}=await import(
+const {workspaceSlots,pushSlice,transitionSlots,ambiguousIcons,candidateWidths,suppressedApplications,revealValue}=await import(
  `data:text/javascript,${encodeURIComponent(readFileSync(new URL('../displayPolicy.js',import.meta.url),'utf8'))}`);
 test('ambiguity uses rendered identity, not application grouping',()=>{
  const entries=[{id:'firefox1',icon:'firefox'},{id:'firefox2',icon:'firefox'},
@@ -52,4 +52,54 @@ test('departures keep their slots and reorders invert current visual offsets', (
  assert.deepEqual(transitionSlots([a,b,c], [c,a,d], true).map(s => s.offset), [-68,40,106,0]);
  assert.deepEqual(transitionSlots([b], [], false).map(s => s.target), [0]);
  assert.equal(transitionSlots([], [d], false)[0].width, 0);
+});
+
+const button = (visualWidth, assignedWidth = visualWidth) =>
+ ({visualWidth, assignedWidth, translation_x: 0, opacity: visualWidth ? 255 : 0});
+
+test('opposite pushes share a moving boundary, including unequal groups and RTL', () => {
+ const a = button(60), b = button(40), c = button(0, 30), d = button(0, 50);
+ for (const rtl of [false, true]) for (const direction of [1, -1]) {
+  const slots = workspaceSlots([a,b], [c,d], rtl, direction);
+  const physical = rtl ? slots.reverse() : slots;
+  const names = physical.map(s => s.task);
+  assert.equal([a,b].includes(names[0]), direction > 0);
+  for (let step = 0; step <= 100; step++) {
+   const p = step / 100;
+   const slices = physical.map(s => pushSlice(s, p));
+   assert.equal(slices.reduce((sum, s) => sum + s.size, 0), 100 - step + 80 - Math.round(80 * (1-p)));
+   slices.forEach(({size, cut}, i) => {
+    assert.ok(size >= 0 && cut >= 0 && size + cut <= physical[i].full);
+    if (size > 0 && cut > 0) assert.equal(size + cut, physical[i].full);
+   });
+  }
+ }
+ assert.deepEqual(workspaceSlots([a,b], [c,d], false, 1).map(s => pushSlice(s, 0.5)),
+  [{size:10,cut:50},{size:40,cut:0},{size:30,cut:0},{size:10,cut:0}]);
+});
+
+test('shared anchors, interrupted slices, empty edges and reorder fallback', () => {
+ const a = {...button(32,80), cut:48, fullWidth:80}, pin = button(45), b = button(0,70);
+ const slots = workspaceSlots([a,pin], [b,pin], false, 1);
+ assert.deepEqual(slots.map(s => s.task), [a,b,pin]);
+ assert.deepEqual(pushSlice(slots[0], 0), {size:32,cut:48});
+ assert.deepEqual(pushSlice(slots[0], 0.5), {size:16,cut:64});
+ assert.equal(slots[2].total, undefined);
+ const reversed = workspaceSlots([a,b,pin], [a,pin], false, -1);
+ assert.equal(reversed[0].cut,48);
+ assert.equal(reversed[0].width,32);
+ assert.equal(reversed[0].target,80);
+ assert.equal(workspaceSlots([a,pin], [pin,a], false, 1), null);
+ assert.deepEqual(pushSlice(workspaceSlots([], [b], false, -1)[0], 0.5), {size:35,cut:35});
+ assert.deepEqual(pushSlice(workspaceSlots([pin], [], false, -1)[0], 0.5), {size:22,cut:0});
+});
+
+test('vacant outer edges travel without crossing a shared button', () => {
+ const pin = button(40), a = button(0,72);
+ assert.equal(workspaceSlots([pin], [pin,a], false, 1)[1].offset,72);
+ a.visualWidth = 72;
+ assert.equal(workspaceSlots([pin,a], [pin], false,-1)[1].endOffset,72);
+ a.translation_x = 32;
+ const b = button(0,50);
+ assert.equal(workspaceSlots([a], [b], false,1)[1].offset,32);
 });

@@ -201,9 +201,11 @@ export default class Probe extends Extension {
             GLib.file_set_contents(`${root}/result.json`, JSON.stringify({pass:true,shell:Config.PACKAGE_VERSION,scale,checks,focus}));
             return;
         }
-        if (GLib.getenv('TEST_SUITE') === 'motion') {
-            const {run} = await import('./motion.js');
-            const timing = await run({bar, ext, s, check, wait, screenshot, uuid, key, pointer, move, rightClick});
+        if (['motion', 'navigation'].includes(GLib.getenv('TEST_SUITE'))) {
+            const {run, navigation} = await import('./motion.js');
+            const timing = GLib.getenv('TEST_SUITE') === 'navigation'
+                ? await navigation({bar, s, check, wait, keyboard, pointer, move})
+                : await run({bar, ext, s, check, wait, screenshot, uuid, key, pointer, move, rightClick});
             GLib.file_set_contents(`${root}/result.json`,JSON.stringify({pass:true,shell:Config.PACKAGE_VERSION,scale,checks,timing}));
             return;
         }

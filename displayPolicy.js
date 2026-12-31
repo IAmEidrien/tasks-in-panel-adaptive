@@ -65,6 +65,73 @@ export function transitionSlots(current, targets, rtl) {
         const width = task.visualWidth;
         const offset = (origins.get(task) ?? x) - x;
         x += direction * width;
-        return {task, width, offset, opacity: task.opacity, target: live.has(task) ? task.assignedWidth : 0};
+        return {task, width, offset, cut: task.cut, full: task.fullWidth,
+            opacity: task.opacity, target: live.has(task) ? task.assignedWidth : 0};
     });
+}
+
+// Merge both strips in physical order. Shared buttons divide them into
+// runs. In each run the departing and arriving groups meet at one edge.
+// A changing order of the shared buttons still needs the normal FLIP path.
+export function workspaceSlots(current, targets, rtl, direction) {
+    const live = new Set(targets);
+    const old = current.filter(t => t.visualWidth > 0);
+    const present = new Set(old);
+    const common = old.filter(t => live.has(t));
+    if (targets.filter(t => present.has(t)).some((t, i) => t !== common[i])) return null;
+    const slots = [];
+    let i = 0, j = 0;
+    const run = (tasks, incoming) => {
+        const total = tasks.reduce((sum, t) => sum + (incoming ? t.assignedWidth : t.visualWidth), 0);
+        let before = 0;
+        return tasks.map(task => {
+            const width = incoming ? 0 : task.visualWidth;
+            const target = incoming ? task.assignedWidth : 0;
+            const size = width || target;
+            const start = rtl ? total - before - size : before;
+            before += size;
+            return {task, width, target, start, total, incoming, direction,
+                cut: incoming ? 0 : task.cut ?? 0, full: incoming ? target : task.fullWidth || width,
+                opacity: incoming ? 255 : task.opacity, offset: task.translation_x};
+        });
+    };
+    for (const anchor of [...common, null]) {
+        const end = anchor ? old.indexOf(anchor, i) : old.length;
+        const next = anchor ? targets.indexOf(anchor, j) : targets.length;
+        const outgoing = run(old.slice(i, end), false);
+        const incoming = run(targets.slice(j, next), true);
+        // At the right edge a vacant side has no opposite run to
+        // provide travel. Carry its residual shift across interruptions.
+        if (rtl ? i === 0 : !anchor) {
+            if (direction > 0 && incoming.length) {
+                const shift = outgoing.length ? Math.max(0, ...outgoing.map(s => s.offset)) : incoming[0].total;
+                for (const slot of incoming) slot.offset = shift;
+            } else if (direction < 0 && !incoming.length) {
+                for (const slot of outgoing) slot.endOffset = slot.total;
+            }
+        }
+        if ((direction > 0) !== rtl) slots.push(...outgoing, ...incoming);
+        else slots.push(...incoming, ...outgoing);
+        if (anchor) slots.push({task: anchor, width: anchor.visualWidth, target: anchor.assignedWidth,
+            offset: anchor.translation_x, opacity: anchor.opacity, cut: anchor.cut ?? 0, full: anchor.fullWidth});
+        i = end + 1;
+        j = next + 1;
+    }
+    // Zero-width departures can still own resources after an interruption.
+    for (const task of current)
+        if (!present.has(task) && !live.has(task))
+            slots.push({task, width: 0, target: 0, offset: 0, opacity: 0});
+    return slots;
+}
+
+// The cut is the amount of the unscaled button content hidden on the left.
+// Round one travelling edge per group, never each constituent width.
+export function pushSlice(slot, progress) {
+    const {incoming, start, total, direction, target, width, cut} = slot;
+    const size = incoming ? target : width;
+    const hidden = Math.round(total * (incoming ? 1 - progress : progress));
+    const left = incoming ? direction < 0 : direction > 0;
+    const distance = left ? start : total - start - size;
+    const removed = Math.max(0, Math.min(size, hidden - distance));
+    return {size: size - removed, cut: cut + (left ? removed : 0)};
 }

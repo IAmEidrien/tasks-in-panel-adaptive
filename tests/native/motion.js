@@ -1,7 +1,9 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import St from 'gi://St';
+import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export async function run({bar, ext, s, check, wait, screenshot, uuid, key, pointer, move, rightClick}) {
@@ -62,13 +64,84 @@ export async function run({bar, ext, s, check, wait, screenshot, uuid, key, poin
     bar.queueRefresh();
     await settle();
     check(bar.displayed.every((t, i) => original[i] === t), 'reversal retains actors');
+    // Use a distant workspace so the direction cannot come from adjacency.
+    const wm = global.workspace_manager;
+    const home = wm.get_active_workspace();
+    const far = wm.get_workspace_by_index(2);
     s.set_boolean('show-active-workspace', true);
+    s.set_boolean('container-fill-space', true);
+    s.set_int('button-width', 120);
+    b.window.change_workspace(far);
+    await settle();
+    const span = a.width + other.width;
+    const visit = ws => ws.activate(global.get_current_time());
+    const middle = async direction => {
+        await until(() => bar.pushDirection === direction && bar.motion?.get_progress() > 0.22);
+        check(bar.pushDirection === direction && bar.motion.get_progress() < 1,
+            `live push in direction ${direction}`);
+        const visible = bar.box.get_children().filter(t => t.visible && t.visualWidth > 0);
+        check(visible.every(t => t.reactive === snapshot.includes(t.window) && t.can_focus === t.reactive),
+            'input follows visible membership during push');
+        check(visible.every((t, i) => !i || visible[i-1].x + visible[i-1].width <= t.x + 1),
+            'outgoing and incoming bounds do not intersect');
+    };
+    await screenshot('before-push');
+    visit(far);
+    await middle(1);
+    check(snapshot.length === 1 && snapshot[0] === b.window && b.reactive &&
+        !a.reactive && !other.reactive && b.x > 0 && b.x < span &&
+        b.visualWidth > 0 && b.visualWidth < b.assignedWidth, 'forward edge enters from right');
+    await until(() => bar.motion?.get_progress() > 0.55);
+    await screenshot('forward');
+    visit(home);
+    await until(() => bar.pushDirection === -1);
+    const boundary = b.x;
+    await middle(-1);
+    check(b.x > boundary && !b.reactive && snapshot.length === 2 &&
+        bar.tasks.get(a.window) === a && bar.tasks.get(b.window) === b,
+    'reversal keeps live actors and sends retiring group right');
+    await screenshot('reverse');
+    await settle();
+    visit(far);
+    await settle();
+    visit(home);
+    await middle(-1);
+    check(b.x > 0 && b.x < span && [a, other].some(t => t.cut > 0),
+        'backward edge reveals left group from its trailing end');
+    b.window.minimize();
+    b.window.unminimize();
+    await settle();
+    check(!bar.box.get_children().some(t => t.pushContent || t.cut), 'push constraints released');
+    s.set_boolean('show-active-workspace', false);
+    await settle();
+    visit(far);
+    await wait(150);
+    check(!bar.pushDirection && snapshot.length === 3, 'unfiltered workspace switch has no push');
+    bar.activateTask(a.window);
+    await until(() => wm.get_active_workspace() === home);
+    check(wm.get_active_workspace() === home && !bar.pushDirection, 'TIP-A navigation without membership change');
+    desktop.set_boolean('enable-animations', false);
+    await until(() => !st.enable_animations);
+    s.set_boolean('show-active-workspace', true);
+    await settle();
+    visit(far);
+    await settle();
+    check(!bar.motion && b.member && !a.visible && b.width === b.assignedWidth,
+        'disabled workspace push settles directly');
+    visit(home);
+    b.window.change_workspace(home);
+    s.set_boolean('container-fill-space', false);
+    s.set_int('button-width', -1);
+    await settle();
+    desktop.set_boolean('enable-animations', true);
+    await until(() => st.enable_animations);
+
     b.window.stick();
     await wait(150);
     const workspace = global.workspace_manager.get_active_workspace();
     const away = global.workspace_manager.get_workspace_by_index(1);
     away.activate(global.get_current_time());
-    await until(() => bar.motion && !a.member && a.opacity < 255);
+    await until(() => bar.motion && !a.member && a.visualWidth < a.assignedWidth);
     check(!a.reactive && !a.can_focus && a.visible && b.member && b.opacity === 255 &&
         snapshot.length === 1 && snapshot[0] === b.window, 'workspace exits inert while sticky task persists');
     if (dock) check(dock.displayedTaskWindows.size === 1 && dock.displayedTaskWindows.has(b.window), 'dock excludes departures');
@@ -199,4 +272,115 @@ export async function run({bar, ext, s, check, wait, screenshot, uuid, key, poin
     await wait(450);
     check(Main.extensionManager.lookup(uuid).stateObj._bar.tasks.size === 0, 'clean re-enable');
     return timing;
+}
+
+// Exercise real Shell navigation paths independently of the layout fixture.
+export async function navigation({bar, s, check, wait, keyboard, pointer, move}) {
+    const wm = global.workspace_manager;
+    const active = () => wm.get_active_workspace();
+    const time = () => global.get_current_time();
+    const until = async (fn, label) => {
+        for (let i = 0; i < 120 && !fn(); i++) await wait(30);
+        check(fn(), label);
+    };
+    const settle = () => until(() => !bar.motion && !bar.refreshTimer && !bar.layoutLater, 'layout idle');
+    const st = St.Settings.get();
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    desktop.set_boolean('enable-hot-corners', false);
+    s.set_boolean('show-active-workspace', true);
+    s.set_boolean('container-fill-space', true);
+    const dock = Main.extensionManager.lookup('dash-to-dock-adaptive@eidrien.local')?.stateObj;
+    const cube = Main.extensionManager.lookup('desktop-cube-adaptive@eidrien.local')?.stateObj;
+    const order = Main.extensionManager.lookup('adaptive-workspace-order@eidrien.local')?.stateObj;
+    for (const id of JSON.parse(GLib.getenv('TEST_PEERS')))
+        check(Main.extensionManager.lookup(id)?.state === 1, `${id} enabled`);
+    const home = active();
+    const other = wm.get_workspace_by_index(1);
+    const b = bar.displayed.find(t => t.window.title === 'TIP B1');
+    b.window.change_workspace(other);
+    await wait(1200);
+    await settle();
+    const initial = home.index();
+    wm.reorder_workspace(home, 2);
+    await wait(200);
+    check(active() === home && !bar.pushDirection, 'reindexing does not navigate');
+    if (order) await until(() => home.index() !== 2, 'Adaptive Workspace Order reorders the active workspace');
+    // Keep indices fixed for the input bindings after checking the peer.
+    order?.getSettings().set_boolean('paused', true);
+    wm.reorder_workspace(home, 0);
+    wm.reorder_workspace(other, 1);
+    const extra = wm.append_new_workspace(false, time());
+    await wait(250);
+    global.force_animations = true;
+    desktop.set_boolean('enable-animations', true);
+    await until(() => st.enable_animations, 'animation enabled');
+    st.slow_down_factor = 3;
+    const push = async (destination, sign, label) => {
+        await until(() => active() === destination && bar.pushDirection === sign, label);
+        await settle();
+    };
+    extra.activate(time());
+    await push(extra, 1, 'new empty workspace pushes forward');
+    check(!bar.hasTasks && !bar.opacity, 'empty after push');
+    home.activate(time());
+    await push(home, -1, 'return from new workspace');
+    wm.remove_workspace(extra, time());
+    await wait(250);
+    check(active() === home && !bar.pushDirection, 'inactive removal does not animate');
+    await wait(1000);
+    const arrow = home.get_neighbor(Meta.MotionDirection.RIGHT) === other
+        ? Clutter.KEY_Right : Clutter.KEY_Down;
+    const send = (symbol, down) => keyboard.notify_keyval(GLib.get_monotonic_time(), symbol,
+        down ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
+    const keys = [Clutter.KEY_Control_L, Clutter.KEY_Alt_L, arrow];
+    for (const symbol of keys) send(symbol, true);
+    await wait(60);
+    for (const symbol of keys.reverse()) send(symbol, false);
+    await push(other, 1, 'native workspace shortcut pushes forward');
+    home.activate(time());
+    await push(home, -1, 'adjacent return');
+    if (dock) {
+        const {DockManager} = await import(`file://${dock.path}/docking.js`);
+        dock.getSettings('org.gnome.shell.extensions.dash-to-dock').set_string('scroll-action', 'switch-workspace');
+        await wait(500);
+        const icon = DockManager.allDocks[0].dash.getAppIcons()[0];
+        const [x, y] = icon.get_transformed_position();
+        move(x + icon.width / 2, y + icon.height / 2);
+        await wait(200);
+        pointer.notify_discrete_scroll(GLib.get_monotonic_time(), Clutter.ScrollDirection.DOWN, Clutter.ScrollSource.WHEEL);
+        await push(other, 1, 'D2D-A wheel pushes forward');
+        move(400, 300);
+        home.activate(time());
+        await push(home, -1, 'return from dock navigation');
+    }
+    if (cube) {
+        st.slow_down_factor = 1;
+        Main.overview.show();
+        await until(() => Main.overview.visible && !Main.overview._animationInProgress && cube._leftBarrier,
+            'cube overview edge handler ready');
+        // Inject a pressure signal in drag action mode. This checks the
+        // real cube handler, not the hardware pressure threshold.
+        const grab = Main.pushModal(bar, {actionMode: Shell.ActionMode.NONE});
+        try {
+            cube._pressureBarrier.emit('trigger');
+            await push(other, 1, 'DC-A overview edge pushes forward');
+        } finally {
+            Main.popModal(grab);
+        }
+        Main.overview.hide();
+    }
+    if (!order) {
+        desktop.set_boolean('enable-animations', false);
+        await until(() => !st.enable_animations, 'settle before dynamic workspace changes');
+        const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        mutter.set_boolean('dynamic-workspaces', true);
+        await wait(500);
+        const count = wm.get_n_workspaces();
+        b.window.change_workspace(home);
+        await until(() => wm.get_n_workspaces() === 2, 'Shell removes vacant workspace');
+        b.window.change_workspace(wm.get_workspace_by_index(1));
+        await until(() => wm.get_n_workspaces() === 3, 'Shell appends a dynamic workspace');
+        check(count >= 2 && active() === home && !bar.pushDirection, 'dynamic changes preserve active workspace');
+    }
+    return {initial};
 }

@@ -120,3 +120,29 @@ Buttons clip their contents and never scale glyphs or icons. Unmapping the bar
 or disabling system animation finishes the active layout. Extension teardown
 stops the timeline before destroying the entire box, including departing actors
 that have already left the window map.
+
+## Workspace navigation
+
+Mutter emits `active-workspace-changed` even for a pure renumbering.
+`workspace-switched` supplies the actual source and destination indices.
+The bar consumes that direction once when the active workspace object and
+the set of task buttons both change. Reordering a workspace under the same
+active object leaves ordinary task transitions alone.
+
+`workspaceSlots()` merges the two layouts around their shared buttons.
+Between successive shared buttons, a forward switch puts the outgoing group
+physically on the left and the incoming group on the right. A backward
+switch reverses the arrangement. Each group has one moving cut, rounded
+once. Its visible widths sum to the interpolated space for that group. The
+normal scroll box allocates those widths, so the clipped, reactive part of a
+button follows the same geometry as its menu anchor. A temporary Clutter
+constraint on the child keeps its unscaled content at the full width and
+moves it through the visible part of the button. A vacant outer edge supplies
+travel when the opposite group is empty.
+
+The next transition reads the visible widths and cuts, including when a
+partially visible departure becomes a live button again. Zero-width buttons
+remain outside pointer and keyboard navigation. Reordering shared anchors
+relative to one another requires the existing position interpolation because
+the two lists cannot then be merged in a common order. Opening and closing
+windows outside a workspace change continue to use expansion and contraction.

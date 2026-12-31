@@ -22,7 +22,10 @@ import {migrate} from './settings.js';
 import {backgroundStyle, inactiveTargets, visibleWindows} from './policy.js';
 import {Preview} from './preview.js';
 import {PanelFillConstraint, fillRegion} from './panelFill.js';
-import {ambiguousIcons, candidateWidths, suppressedApplications, revealValue, transitionSlots} from './displayPolicy.js';
+import {
+    ambiguousIcons, candidateWidths, suppressedApplications, revealValue,
+    transitionSlots, workspaceSlots, pushSlice,
+} from './displayPolicy.js';
 import {TitleMeasure, readableTitle} from './titleLayout.js';
 import {IconIdentity} from './iconIdentity.js';
 import {readOverviewOrder, orderedWindows} from './overviewOrder.js';
@@ -30,6 +33,19 @@ import {readOverviewOrder, orderedWindows} from './overviewOrder.js';
 const STATUS_ID = 'tasksInPanelTaskbar';
 const appFor = w => Shell.WindowTracker.get_default().get_window_app(w);
 const appKey = w => w ? appFor(w)?.get_id() ?? w.get_wm_class() ?? w : null;
+
+// The button itself is always the visible, pickable slice. Give its child
+// the unsliced content allocation so icons and glyphs move without scaling.
+const PushContent = GObject.registerClass(class PushContent extends Clutter.Constraint {
+    vfunc_update_allocation(actor, box) {
+        const task = actor.get_parent();
+        if (!task?.fullWidth) return;
+        const node = task.get_theme_node();
+        box.x1 = node.get_padding(St.Side.LEFT) + node.get_border_width(St.Side.LEFT) - task.cut;
+        box.x2 = Math.max(box.x1, task.fullWidth - task.cut -
+            node.get_padding(St.Side.RIGHT) - node.get_border_width(St.Side.RIGHT));
+    }
+});
 
 const Task = GObject.registerClass(class Task extends St.Button {
     _init(bar, window) {
@@ -79,10 +95,25 @@ const Task = GObject.registerClass(class Task extends St.Button {
             'unmanaging', () => this.bar.removeWindow(window), this);
     }
 
+    setSlice(fullWidth, cut) {
+        if (!fullWidth && !this.fullWidth) return;
+        if (this.fullWidth === fullWidth && this.cut === cut) return;
+        this.fullWidth = fullWidth;
+        this.cut = cut;
+        if (fullWidth && !this.pushContent) {
+            this.pushContent = new PushContent();
+            this.box.add_constraint(this.pushContent);
+        } else if (!fullWidth && this.pushContent) {
+            this.box.remove_constraint(this.pushContent);
+            this.pushContent = null;
+        }
+        this.box.queue_relayout();
+    }
+
     setMember(member) {
         if (this.member === member) return;
         this.member = member;
-        this.reactive = this.can_focus = this.track_hover = member;
+        this.can_focus = this.reactive = this.track_hover = member && this.visualWidth > 0 && this.opacity > 0;
         if (member) {
             this.syncMenuManager();
             return;
@@ -335,7 +366,12 @@ const TaskBar = GObject.registerClass({
                     if (task.previousTop || (task.hoverTimer && this.options.hover === 'raise')) task.cancelHover(false);
                 this.revealPending = true; this.keyboardReveal = null; this.queueRefresh(); }, this);
         global.window_manager.connectObject('map', () => this.queueRefresh(), this);
-        global.workspace_manager.connectObject('active-workspace-changed', () => this.queueRefresh(), this);
+        global.workspace_manager.connectObject('active-workspace-changed', () => this.queueRefresh(),
+            'workspace-switched', (_manager, from, to) => {
+                // Reindexing alone also emits active-workspace-changed.
+                this.navigation = Math.sign(to - from);
+                this.queueRefresh();
+            }, this);
         Main.layoutManager.connectObject('monitors-changed', () => { this.preview.close(); this.queueRefresh(); }, this);
         Main.overview.connectObject('showing', () => { this.stopHover(); this.queueRefresh(); this.captureOverviewOrder(); },
             'shown', () => this.captureOverviewOrder(),
@@ -581,13 +617,22 @@ const TaskBar = GObject.registerClass({
     present() {
         // A refresh (including one caused by our own viewport resizing)
         // must not restart a transition with unchanged destinations.
+        const workspace = global.workspace_manager.get_active_workspace();
+        const direction = workspace !== this.presentedWorkspace ? this.navigation : 0;
+        this.navigation = 0;
+        this.presentedWorkspace = workspace;
         if (this.targets?.length === this.displayed.length &&
             this.displayed.every((t, i) => this.targets[i].task === t &&
                 this.targets[i].width === t.assignedWidth)) return;
+        const previous = new Set(this.targets?.map(t => t.task));
+        const changed = this.displayed.length !== previous.size || this.displayed.some(t => !previous.has(t));
+        const push = changed ? direction : this.pushDirection;
         this.targets = this.displayed.map(task => ({task, width: task.assignedWidth}));
         this.stopMotion();
-        const slots = transitionSlots(this.box.get_children().filter(t => t.visible),
-            this.displayed, this.box.get_text_direction() === Clutter.TextDirection.RTL);
+        const current = this.box.get_children().filter(t => t.visible);
+        const rtl = this.box.get_text_direction() === Clutter.TextDirection.RTL;
+        const moving = push ? workspaceSlots(current, this.displayed, rtl, push) : null;
+        const slots = moving ?? transitionSlots(current, this.displayed, rtl);
         slots.forEach(({task}, i) => {
             if (this.box.get_child_at_index(i) !== task) this.box.set_child_at_index(task, i);
             task.show();
@@ -597,17 +642,27 @@ const TaskBar = GObject.registerClass({
             // Round shared edges once, so fractional widths never add a
             // scrollbar pixel per button. Keep glyphs and icons unscaled.
             let edge = 0;
-            for (const {task, width, target, offset, opacity} of slots) {
+            for (const slot of slots) {
+                const {task, width, target, offset, opacity} = slot;
+                const slice = slot.total ? pushSlice(slot, progress) : null;
                 const start = Math.round(edge);
-                edge += width + (target - width) * progress;
+                edge += slice ? slice.size : width + (target - width) * progress;
                 const next = Math.round(edge) - start;
                 if (task.visualWidth !== next) {
                     task.visualWidth = next;
                     task.width = next;
                 }
-                if (offset || task.translation_x) task.translation_x = offset * (1 - progress);
-                const alpha = target ? 255 : 0;
-                if (alpha !== opacity) task.opacity = Math.round(opacity + (alpha - opacity) * progress);
+                const cut = slice?.cut ?? Math.round((slot.cut ?? 0) * (1 - progress));
+                const clipped = next > 0 && progress < 1 && slot.full && (cut || next < slot.full);
+                task.setSlice(clipped ? slot.full : 0, clipped ? cut : 0);
+                const shift = progress === 1 ? 0 : offset * (1 - progress) + (slot.endOffset ?? 0) * progress;
+                if (shift || task.translation_x) task.translation_x = shift;
+                const alpha = target || (slice && progress < 1) ? 255 : 0;
+                const value = Math.round(opacity + (alpha - opacity) * progress);
+                if (task.opacity !== value) task.opacity = value;
+                const interactive = task.member && next > 0 && value > 0;
+                if (task.reactive !== interactive)
+                    task.can_focus = task.reactive = task.track_hover = interactive;
                 if (!target && progress === 1) {
                     if (task.closing) task.destroy();
                     else task.hide();
@@ -621,6 +676,7 @@ const TaskBar = GObject.registerClass({
             draw(1);
             return;
         }
+        this.pushDirection = moving ? push : 0;
         draw(0);
         // Raw timelines do not apply Shell's animation policy themselves.
         const timeline = new Clutter.Timeline({actor: this, duration});
@@ -645,6 +701,7 @@ const TaskBar = GObject.registerClass({
 
     stopMotion() {
         const timeline = this.motion;
+        this.pushDirection = 0;
         this.motion = this.drawMotion = null;
         timeline?.stop();
     }
@@ -760,6 +817,7 @@ const TaskBar = GObject.registerClass({
     destroy() {
         this.dead = true;
         this.stopMotion();
+        this.presentedWorkspace = null;
         this.targets = this.eligible = null;
         if (this.layoutLater) global.compositor.get_laters().remove(this.layoutLater);
         this.layoutLater = 0;
@@ -803,7 +861,12 @@ export default class TasksInPanelAdaptive extends Extension {
         this.settings = this.getSettings();
         migrate(this.settings, this);
         this._bar = new TaskBar(this.settings);
-        // Tear down menus and subscriptions before Shell disposes the panel.
+        // Shell can dispose the panel from C before our shutdown handler
+        // runs. Invalidate the bar before peers receive its destroy signal.
+        this._bar.connect('destroy', bar => {
+            bar.dead = true;
+            if (this._bar === bar) this._bar = null;
+        });
         this._shutdown = global.connect('shutdown', () => this.disable());
     }
 

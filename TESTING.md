@@ -467,3 +467,59 @@ A 50.1 shutdown exposed a peer reconnect after panel disposal. TIP-A now
 disables on Shell shutdown to release subscriptions and menus before the
 panel goes away. The fixture still emits missing-service warnings and the
 stock 50.1 dash icon exception described above.
+
+### Directional workspace motion
+
+Use the `motion` and `crowding` commands above. The additional `navigation`
+suite uses the same runner. For example, in a disposable image with Shell 50:
+
+```sh
+python3 tests/native/run.py --version 50 --suite navigation --output /tmp/tip-navigation
+```
+
+For the integrated run, add `--vshell` and `--dock` plus one `--peer` for
+Desktop Cube Adaptive and another for Adaptive Workspace Order. The runner
+disables extension version validation in the disposable profile. Adaptive
+Workspace Order f9a2131 declares Shell 46, so the 50.1 run is exploratory.
+
+The motion probe captures the initial, forward and reversed allocations and
+checks the intermediate boundary, input flags, window snapshots, pinned actor
+identity and final widths. It covers nonadjacent navigation, a mid-push
+reversal, switching with filtering disabled, activation through the task bar,
+minimize and restore during travel, empty workspaces and disabled animations.
+It passed on llvmpipe Wayland 46.0 and 50.1 standalone at 1× and with V-Shell
+f7845e6, DC-A 95a2233 and D2D-A 2b9fb37 at 2×.
+
+The integrated navigation probe passed 33 checks on each Shell version at
+1×. It verified that reindexing the active workspace, including automatic
+reordering by Adaptive Workspace Order, did not start a push. It paused
+automatic ordering before checking fixed neighbours, adding and removing a
+workspace, a virtual Ctrl+Alt+arrow shortcut and a virtual wheel event over
+the dock. It emitted DC-A's pressure barrier signal in Overview drag mode.
+That exercises the real handler but leaves physical pressure and gesture
+recognition untested. Physical mixed-DPI monitors, hardware frame pacing and
+sustained desktop use remain outside these software-rendered tests.
+
+The standalone 46.0 navigation run also enabled dynamic workspaces and
+observed Shell remove and append workspaces as the last client moved.
+Crowding passed 65 checks on each of 46.0 (1×) and 50.1 (2×). The suite
+started with 13 windows, requested closure and launched a GTK client during
+a push, verified cleanup and checked overflow after interrupting the return.
+The launch request occurred during travel. Client mapping time varies.
+
+A preliminary 50.1 run with all four peers during rapid reversal logged
+`record is undefined` in Shell's workspaceAnimation.js. That run also sampled
+the reversal boundary before an asynchronous screenshot completed. The
+probe now samples at the start of the reverse motion. Two four-peer repeats
+completed without that exception. The Shell warning remains a reason to test sustained rapid reversal
+on a physical desktop with the full stack.
+
+After re-enabling the extension, Shell can dispose the panel from C before
+the shutdown callback runs. This exposed a second path for DC-A to attempt
+a subscription to a disposed bar. TIP-A now drops the bar reference on
+actor destruction before subscribers receive their teardown notifications.
+The final 50.1 four-peer motion run at 2× passed 73 checks without disposal
+errors. The stock dash icon exception still appeared. The 58 after-paint
+intervals sampled during rapid changes had a median of 30.7 ms and a 95th
+percentile of 82.9 ms. Software rendering and the small sample preclude
+drawing conclusions about hardware performance or regressions.

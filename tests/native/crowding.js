@@ -157,6 +157,40 @@ export async function run({bar, settings: s, check, wait, screenshot, root, scal
     bar.preview.close();
     await screenshot('crowded-grouped');
     s.set_boolean('group-windows', false); await wait(120);
+    // Interrupt a crowded workspace departure with an actual close and
+    // a newly mapped GTK client on the destination.
+    const manager = global.workspace_manager;
+    const home = manager.get_active_workspace(), away = manager.get_workspace_by_index(1);
+    const closing = shown().find(t => t.window.title.startsWith('Crowded'));
+    s.set_boolean('show-active-workspace', true);
+    c.window.change_workspace(away);
+    await until(() => !c.visible);
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    global.force_animations = true;
+    desktop.set_boolean('enable-animations', true);
+    await until(() => St.Settings.get().enable_animations);
+    St.Settings.get().slow_down_factor = 6;
+    away.activate(global.get_current_time());
+    await until(() => bar.pushDirection === 1 && bar.motion.get_progress() > 0.1);
+    check(bar.pushDirection === 1 && !closing.reactive && c.member && bar.view.width <= bar.lastCapacity + 1,
+        'overflowing push stays capped and deactivates outgoing buttons');
+    closing.window.delete(global.get_current_time());
+    spawn('C', 'During push');
+    const added = () => shown().find(t => t.window.title === 'During push');
+    for (let i = 0; i < 100 && (!added() || !closing.dead || bar.motion); i++) await wait(80);
+    check(added() && closing.dead && !bar.motion && bar.box.get_n_children() === bar.tasks.size,
+        'close and launch during navigation drain outgoing actors');
+    added().window.delete(global.get_current_time());
+    home.activate(global.get_current_time());
+    await until(() => bar.pushDirection === -1);
+    check(bar.pushDirection === -1, 'crowded return pushes backward');
+    desktop.set_boolean('enable-animations', false);
+    await until(() => !bar.motion);
+    St.Settings.get().slow_down_factor = 1;
+    c.window.change_workspace(home);
+    await until(() => c.visible && overflow());
+    check(overflow() && shown().every(t => !t.pushContent && t.width === t.assignedWidth),
+        'crowded return restores policy allocations');
     adj.value = Math.max(0, adj.upper - adj.page_size);
     for (const t of shown().filter(t => t.window.title.startsWith('Crowded'))) t.window.delete(global.get_current_time());
     for (let n = 0; n < 40 && shown().length > 4; n++) await wait(100);
